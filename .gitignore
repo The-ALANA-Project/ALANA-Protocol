@@ -1,0 +1,18 @@
+# Foundry
+out/
+cache/
+broadcast/*/31337/
+lcov.info
+*.pem
+
+# Local-only deployment (anvil's default test chain id; addresses are meaningless across runs)
+deployments/31337.json
+
+# Env / secrets
+.env
+.env.*
+
+# Node (web/)
+node_modules/
+dist/
+.DS_Store
