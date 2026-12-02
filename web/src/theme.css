@@ -1,0 +1,195 @@
+/*
+  Brand tokens pulled from the-alana-project.xyz's compiled CSS (2026-12-02):
+  ink #262424, paper #f3f3f3, accent #dcc2fe, destructive #e01f5e,
+  radius 0.625rem, Roboto / Roboto Mono.
+*/
+:root {
+  --alana-ink: #262424;
+  --alana-paper: #f3f3f3;
+  --alana-accent: #dcc2fe;
+  --alana-accent-foreground: #262424;
+  --alana-muted: #d9d9d9;
+  --alana-destructive: #e01f5e;
+  --alana-border: #262424;
+  --alana-radius: 0.625rem;
+  --alana-font-sans: "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --alana-font-mono: "Roboto Mono", "Courier New", monospace;
+
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--alana-paper);
+  color: var(--alana-ink);
+  font-family: var(--alana-font-sans);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 500;
+  margin: 0;
+}
+
+.alana-eyebrow {
+  font-family: var(--alana-font-mono);
+  font-size: 0.8rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--alana-ink);
+  opacity: 0.65;
+}
+
+.alana-shell {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 48px 20px 80px;
+}
+
+.alana-card {
+  background: #fff;
+  border: 1px solid var(--alana-border);
+  border-radius: var(--alana-radius);
+  padding: 28px;
+}
+
+.alana-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 18px;
+}
+
+.alana-field label {
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.alana-field input[type="text"],
+.alana-field input[type="number"],
+.alana-field select,
+.alana-field textarea {
+  font-family: var(--alana-font-sans);
+  font-size: 1rem;
+  padding: 10px 12px;
+  border: 1px solid var(--alana-muted);
+  border-radius: var(--alana-radius);
+  background: var(--alana-paper);
+  color: var(--alana-ink);
+}
+
+.alana-field input:focus,
+.alana-field select:focus,
+.alana-field textarea:focus {
+  outline: 2px solid var(--alana-accent);
+  outline-offset: 1px;
+  border-color: var(--alana-accent);
+}
+
+.alana-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.alana-button {
+  font-family: var(--alana-font-sans);
+  font-weight: 500;
+  font-size: 1rem;
+  padding: 12px 20px;
+  border-radius: var(--alana-radius);
+  border: 1px solid var(--alana-ink);
+  background: var(--alana-accent);
+  color: var(--alana-accent-foreground);
+  cursor: pointer;
+  width: 100%;
+}
+
+.alana-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.alana-button-secondary {
+  background: transparent;
+  color: var(--alana-ink);
+}
+
+.alana-status {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: var(--alana-radius);
+  font-size: 0.9rem;
+}
+
+.alana-status-info {
+  background: var(--alana-muted);
+}
+
+.alana-status-success {
+  background: #e9f9ee;
+  border: 1px solid #1e9e4c;
+}
+
+.alana-status-error {
+  background: #fde8ee;
+  border: 1px solid var(--alana-destructive);
+  color: var(--alana-destructive);
+}
+
+.alana-link {
+  color: var(--alana-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--alana-accent);
+  text-underline-offset: 3px;
+}
+
+.alana-lock-image {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: var(--alana-radius);
+  border: 1px solid var(--alana-border);
+  margin-bottom: 20px;
+  background: var(--alana-muted);
+}
+
+.alana-price-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 4px;
+}
+
+.alana-price {
+  font-size: 1.75rem;
+  font-weight: 600;
+}
+
+.alana-list-item {
+  display: block;
+  padding: 14px 16px;
+  border: 1px solid var(--alana-border);
+  border-radius: var(--alana-radius);
+  margin-bottom: 10px;
+  text-decoration: none;
+  color: var(--alana-ink);
+}
+
+.alana-list-item:hover {
+  background: var(--alana-muted);
+}

@@ -1,0 +1,23 @@
+import alanaLockAbiJson from './alanaLockAbi.json'
+import alanaFactoryAbiJson from './alanaFactoryAbi.json'
+
+// Not `as const` — TS can't const-assert a module import, and wagmi's full literal-ABI type
+// inference isn't essential here. Read results are cast explicitly at each call site instead.
+export const ALANA_LOCK_ABI = alanaLockAbiJson
+export const ALANA_FACTORY_ABI = alanaFactoryAbiJson
+
+export const LIFETIME = (1n << 256n) - 1n
+
+export function formatExpiration(timestamp: bigint): string {
+  if (timestamp === LIFETIME) return 'No expiration (lifetime membership)'
+  if (timestamp === 0n) return 'No key yet'
+  return new Date(Number(timestamp) * 1000).toLocaleString()
+}
+
+export const DURATION_UNITS = {
+  minutes: 60,
+  hours: 60 * 60,
+  days: 60 * 60 * 24,
+} as const
+
+export type DurationUnit = keyof typeof DURATION_UNITS
