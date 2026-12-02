@@ -114,6 +114,34 @@ message / conversation history if that decision needs revisiting):
 | Reentrancy on purchase/grant/withdraw | `nonReentrant` (transient-storage guard) on all three — `test_ReentrantPurchaseIsBlocked`, `test_ReentrantWithdrawIsBlocked` |
 | Manager-only fund/control actions | `onlyLockManager` on `withdraw`, `grantKeys`, `updateKeyPrice`, `setBaseTokenURI`, `transferLockManager` |
 
+## Manifold-style public sales pages (built 2026-12-02)
+
+Stella liked Manifold's UX of "creator makes their own branded sales page when they mint" and
+wanted it for ALANA, slightly customizable, without making the build heavier than necessary.
+
+Research into Manifold's actual architecture (claim pages, `app.manifold.xyz` widgets) found their
+own answer is "not backend-less" — page config, branding, and the slug→claim mapping are served
+from Manifold's infrastructure, even though the economic terms (price, supply, dates) are read
+live from their claim contracts. A pure URL-encoded, no-backend approach can match that economic
+trustlessness (which `AlanaLock` already does, with no hooks or oracle dependency), but can't
+cleanly deliver a short shareable link plus a real cover image plus edit-after-publish — URL
+length limits make that combination impractical.
+
+**Decision: a minimal key-value store, not a CMS.** `server/` maps `(chainId, lockAddress) →
+{description, imageUrl}`. Reads are public and unauthenticated (same trust model as reading the
+chain directly). Writes require a signed message recovered against that lock's `lockManager()`,
+read live on-chain at request time — no user accounts, no passwords, no sessions, and the server
+never holds funds or signs a transaction (see `SECURITY-FINDINGS.md` row 10 for the exact
+authorization check, and the security rules it satisfies). `web/src/pages/LockPage.tsx` shows the
+published page to everyone, and a "Publish" section to the connected lock manager only.
+
+Known limitations of this first version, left as explicit next steps rather than hidden: image
+*hosting* isn't built — creators paste an already-hosted `https://` URL rather than uploading a
+file (ALANA's own site uses Pinata/IPFS already; wiring that in is a reasonable next increment,
+but needs an API key/credential decision first, not assumed here). The 5-minute replay window is a
+timestamp bound, not a real nonce store — fine for this threat model (worst case is a replayed
+publish of the *same* content within 5 minutes) but worth revisiting if the write surface grows.
+
 ## Future work: protocol revenue fee (not built yet, 2026-12-02)
 
 Stella raised wanting ALANA Protocol itself to earn revenue: a lower fee (e.g. 1%) on a creator's

@@ -1,22 +1,32 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { formatEther, formatUnits, zeroAddress, type Address } from 'viem'
+import { useQuery } from '@tanstack/react-query'
 import {
   useAccount,
   useBalance,
   useChainId,
   usePublicClient,
   useReadContract,
+  useSignMessage,
   useSwitchChain,
   useWriteContract,
 } from 'wagmi'
 import { ALANA_LOCK_ABI, ERC20_ABI, formatExpiration } from '../lib/contracts'
 import { getLocalLockMeta } from '../lib/localLocks'
+import { buildPublishMessage, fetchPublishedPage, publishPage } from '../lib/pagesApi'
 
 type Status =
   | { kind: 'idle' }
   | { kind: 'awaiting-signature'; action: 'approve' | 'purchase' }
   | { kind: 'pending'; action: 'approve' | 'purchase'; hash: `0x${string}` }
+  | { kind: 'success' }
+  | { kind: 'error'; message: string }
+
+type PublishStatus =
+  | { kind: 'idle' }
+  | { kind: 'signing' }
+  | { kind: 'publishing' }
   | { kind: 'success' }
   | { kind: 'error'; message: string }
 
@@ -30,6 +40,7 @@ export function LockPage() {
   const { switchChain } = useSwitchChain()
   const publicClient = usePublicClient({ chainId: routeChainId })
   const { writeContractAsync } = useWriteContract()
+  const { signMessageAsync } = useSignMessage()
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
 
   const localMeta = getLocalLockMeta(routeChainId, lockAddress)
@@ -44,6 +55,7 @@ export function LockPage() {
   const { data: totalSupplyRaw, refetch: refetchTotalSupply } = useReadContract({ ...base, functionName: 'totalSupply' })
   const { data: transferableRaw } = useReadContract({ ...base, functionName: 'transferable' })
   const { data: paymentTokenRaw } = useReadContract({ ...base, functionName: 'paymentToken' })
+  const { data: lockManagerRaw } = useReadContract({ ...base, functionName: 'lockManager' })
 
   const accountEnabled = { query: { enabled: Boolean(account) } }
   const { data: hasValidKeyRaw, refetch: refetchHasValidKey } = useReadContract({
@@ -75,6 +87,16 @@ export function LockPage() {
   const expirationTimestamp = expirationTimestampRaw as bigint | undefined
   const tokenId = tokenIdRaw as bigint | undefined
   const paymentToken = paymentTokenRaw as Address | undefined
+  const lockManager = lockManagerRaw as Address | undefined
+  const isManager = Boolean(account && lockManager && account.toLowerCase() === lockManager.toLowerCase())
+
+  const {
+    data: published,
+    refetch: refetchPublished,
+  } = useQuery({
+    queryKey: ['publishedPage', routeChainId, lockAddress],
+    queryFn: () => fetchPublishedPage(routeChainId, lockAddress),
+  })
 
   const isErc20 = Boolean(paymentToken && paymentToken !== zeroAddress)
 
@@ -166,16 +188,51 @@ export function LockPage() {
         ? `${formatUnits(keyPrice, tokenDecimals ?? 6)} ${tokenSymbol ?? 'token'}`
         : `${formatEther(keyPrice)} ETH`
 
+  const displayDescription = published?.description || localMeta?.description
+  const displayImage = published?.imageUrl || localMeta?.imageDataUrl
+
+  const [publishDescription, setPublishDescription] = useState('')
+  const [publishImageUrl, setPublishImageUrl] = useState('')
+  const [publishStatus, setPublishStatus] = useState<PublishStatus>({ kind: 'idle' })
+
+  useEffect(() => {
+    setPublishDescription(published?.description ?? localMeta?.description ?? '')
+    setPublishImageUrl(published?.imageUrl ?? '')
+    // Only seed once data first arrives — intentionally not reacting to publishDescription itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [published, localMeta?.description])
+
+  async function handlePublish() {
+    if (!account) return
+    try {
+      setPublishStatus({ kind: 'signing' })
+      const timestamp = Date.now()
+      const message = buildPublishMessage(routeChainId, lockAddress, timestamp)
+      const signature = await signMessageAsync({ message })
+      setPublishStatus({ kind: 'publishing' })
+      await publishPage(routeChainId, lockAddress, {
+        description: publishDescription,
+        imageUrl: publishImageUrl,
+        timestamp,
+        signature,
+      })
+      await refetchPublished()
+      setPublishStatus({ kind: 'success' })
+    } catch (err) {
+      setPublishStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Publish failed.' })
+    }
+  }
+
   return (
     <div className="alana-shell">
-      {localMeta?.imageDataUrl && <img className="alana-lock-image" src={localMeta.imageDataUrl} alt="" />}
+      {displayImage && <img className="alana-lock-image" src={displayImage} alt="" />}
 
       <p className="alana-eyebrow">ALANA Protocol membership</p>
       <h2 style={{ marginBottom: 6 }}>{title}</h2>
-      {localMeta?.description && <p style={{ opacity: 0.75, marginTop: 0 }}>{localMeta.description}</p>}
-      {!localMeta && (
+      {displayDescription && <p style={{ opacity: 0.75, marginTop: 0 }}>{displayDescription}</p>}
+      {!displayDescription && (
         <p style={{ opacity: 0.5, fontSize: '0.85rem' }}>
-          No description/image found for this lock in this browser (it may have been created elsewhere).
+          This lock has no public page yet{isManager ? ' — publish one below.' : '.'}
         </p>
       )}
 
@@ -241,6 +298,52 @@ export function LockPage() {
         {status.kind === 'error' && <div className="alana-status alana-status-error">{status.message}</div>}
         {status.kind === 'success' && <div className="alana-status alana-status-success">Purchase confirmed.</div>}
       </div>
+
+      {isManager && (
+        <div className="alana-card" style={{ marginTop: 20 }}>
+          <p className="alana-eyebrow" style={{ marginBottom: 10 }}>
+            Public page (visible to anyone, not just you)
+          </p>
+          <div className="alana-field">
+            <label htmlFor="publishDescription">Description</label>
+            <textarea
+              id="publishDescription"
+              rows={3}
+              value={publishDescription}
+              onChange={(e) => setPublishDescription(e.target.value)}
+            />
+          </div>
+          <div className="alana-field">
+            <label htmlFor="publishImageUrl">Cover image URL (https://, hosted elsewhere)</label>
+            <input
+              id="publishImageUrl"
+              type="text"
+              placeholder="https://…"
+              value={publishImageUrl}
+              onChange={(e) => setPublishImageUrl(e.target.value)}
+            />
+          </div>
+          <button
+            type="button"
+            className="alana-button"
+            disabled={publishStatus.kind === 'signing' || publishStatus.kind === 'publishing'}
+            onClick={handlePublish}
+          >
+            {publishStatus.kind === 'signing'
+              ? 'Confirm signature in wallet…'
+              : publishStatus.kind === 'publishing'
+                ? 'Publishing…'
+                : 'Publish page'}
+          </button>
+          {publishStatus.kind === 'error' && <div className="alana-status alana-status-error">{publishStatus.message}</div>}
+          {publishStatus.kind === 'success' && (
+            <div className="alana-status alana-status-success">Published — this is now visible to anyone with the link.</div>
+          )}
+          <p style={{ fontSize: '0.8rem', opacity: 0.6, marginTop: 10 }}>
+            Publishing only requires a free signature (proving you're this lock's manager), never a transaction.
+          </p>
+        </div>
+      )}
     </div>
   )
 }

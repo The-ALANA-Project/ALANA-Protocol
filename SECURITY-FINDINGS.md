@@ -10,27 +10,31 @@ practice on their own merits, independent of whether any particular third-party 
 
 | # | Rule | Affected component | Our mitigation | Test |
 |---|---|---|---|---|
-| 1 | No hot-wallet purchaser or relayer | Architecture | Purchases are entirely client-side (`web/`); the buyer's own connected wallet signs and pays. No backend/relayer exists in this repo. | N/A — structural (no such component exists to test) |
+| 1 | No hot-wallet purchaser or relayer | Architecture | Purchases are entirely client-side (`web/`); the buyer's own connected wallet signs and pays. `server/` (added 2026-12-02 for public lock pages) never holds funds or signs transactions — it only reads chain state and its own SQLite file. | N/A — structural (no such component exists to test) |
 | 2 | Close the check/use price mismatch | `AlanaLock.purchase` | `expectedPrice` parameter; reverts with `PriceMismatch` if the live `keyPrice` has moved since the caller quoted it | `test_RevertsOnStalePrice` |
 | 3 | No silent donations / overpayment | `AlanaLock.purchase` | `msg.value` must equal `keyPrice` exactly; reverts with `InsufficientPayment` either direction | `test_RevertsOnValueMismatch_Under`, `test_RevertsOnValueMismatch_Over` |
 | 4 | Price must not depend on caller/referrer | `AlanaLock.purchase` | No referrer parameter or hook exists; price is purely `keyPrice` for every caller | `test_PriceIsIdenticalForDifferentBuyers` |
 | 5 | Restrict price hooks (manager-only, contract-only, lockable) | N/A this pass | No hook system exists yet (see `DESIGN.md` §5) — nothing to restrict. Apply this rule when/if hooks are added. | Checklist item for future work |
-| 6 | Never grant ERC-20 approvals from a service wallet | N/A this pass | Purchases are native-ETH only in this prototype; no ERC-20/approval flow exists | N/A — structural |
+| 6 | Never grant ERC-20 approvals from a service wallet | `AlanaLock.purchase` (USDC path, added 2026-12-02) | The buyer approves the lock for their own purchase from their own wallet (`approve` then `purchase`, both signed by the buyer) — exactly the safe pattern the lesson calls for, not a service/hot-wallet approval. The lock can only ever use a token the factory owner explicitly registered, never an arbitrary creator-supplied address | `test_UsdcPurchaseGrantsValidKeyAndPullsExactAllowance`, `test_CreateLockWithUsdcCapturesFactorysCurrentUsdcToken` |
 | 7 | Reentrancy on purchase/grant/withdraw must revert, not succeed | `AlanaLock` | `nonReentrant` (transient-storage guard, OZ `ReentrancyGuardTransient`) on `purchase`, `grantKeys`, `withdraw` | `test_ReentrantPurchaseIsBlocked`, `test_ReentrantWithdrawIsBlocked` |
 | 8 | No mutable global protocol fee / no owner control over existing locks | `AlanaFactory` | No fee variable or function exists anywhere in the system; factory owner can only register templates | `test_FactoryHasNoFeeFunction` |
 | 9 | No global metadata fallback | `AlanaLock.tokenURI` | Each lock stores and serves only its own `baseTokenURI`, set at creation, manager-updatable | `test_TokenURIUsesThisLocksOwnBaseURI` |
+| 10 | Backend writes must be authenticated/authorized against the *current* real-world state, not a cached or client-asserted one | `server/src/verify.ts` | `PUT /api/pages/:chainId/:address` recovers the signer from a signed message and checks it against `lockManager()` read live on-chain at request time — not a path param trusted on its own, not a value the client asserts | Manually verified end-to-end 2026-12-02: valid signer accepted; a real signature from a non-manager key rejected (403); a valid manager signature with a 10-minute-old timestamp rejected (403) — see commit history for the exact requests |
 
-## Checklist for any future backend/email/marketplace code
+## Checklist for backend/email/marketplace code
 
-(From the brief's design rules — apply before writing any off-chain service for this project.)
+(From the brief's design rules. Status reflects `server/` as built 2026-12-02 — update if the
+server's scope grows.)
 
-- [ ] Every route is authenticated and authorized by default.
-- [ ] Authorization checks the *same* value the handler acts on (never a path param checked while
-      the handler reads a body field, or vice versa).
-- [ ] Responses return the minimum data needed (e.g. `{ exists: boolean }`, not a full record).
-- [ ] Outbound email requires a shared secret or has no public trigger route; sender is fixed;
-      content is escaped.
-- [ ] No hot-wallet relayer signs or pays on a user's behalf.
+- [x] Every route is authenticated and authorized by default — reads are *intentionally* public
+      (same trust model as reading the chain directly); the one write route requires a signature.
+- [x] Authorization checks the *same* value the handler acts on — the signature is verified against
+      `lockManager()` for the exact `chainId`/`address` in the URL the handler writes to, read live,
+      never a separate trusted field.
+- [x] Responses return the minimum data needed — `GET` returns `{exists, description, imageUrl,
+      updatedAt}` only, nothing about the lock itself (the client already has that from the chain).
+- [ ] Outbound email — N/A, this service sends no email.
+- [x] No hot-wallet relayer signs or pays on a user's behalf — the server has no private key at all.
 
 ## Open items
 

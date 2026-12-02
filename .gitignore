@@ -12,7 +12,11 @@ deployments/31337.json
 .env
 .env.*
 
-# Node (web/)
+# Node (web/, server/)
 node_modules/
 dist/
 .DS_Store
+
+# server/ local sqlite data
+server/data.sqlite
+server/data.sqlite-*

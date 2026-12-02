@@ -14,10 +14,15 @@ lessons applied, and `THIRD_PARTY_NOTICES.md` for licensing.
   expiring-or-lifetime, are creator-chosen settings per lock, not global defaults.
 - `src/AlanaFactory.sol` — deploys independent `AlanaLock` clones (EIP-1167). The factory owner
   can only register new lock templates — zero power over any lock once it exists.
-- `test/` — Foundry test suite (41 tests, including a fuzz test on purchase accounting).
-- `script/Deploy.s.sol` — deploys the factory + a template to a given RPC, writes
-  `deployments/<chainId>.json`.
-- `web/` — a minimal purchase + lock-creation page (Vite, React, viem, wagmi).
+- `test/` — Foundry test suite (49 tests, including a fuzz test on purchase accounting and a full
+  ETH + USDC purchase/withdraw path).
+- `script/Deploy.s.sol` — deploys the factory + a template (+ a mock USDC on local chains) to a
+  given RPC, writes `deployments/<chainId>.json`.
+- `web/` — a create + buy page (Vite, React, viem, wagmi), styled to match
+  [the-alana-project.xyz](https://the-alana-project.xyz)'s header, nav drawer, and brand tokens.
+- `server/` — a minimal public page store for the Manifold-style "creator publishes their own
+  page" feature (see `server/README.md` and `DESIGN.md`). No funds, no transaction signing, no
+  user accounts — just a signature-gated key-value store.
 
 ## What's deliberately out of scope for this pass
 
@@ -28,7 +33,7 @@ this moves beyond a prototype.
 ## Prerequisites
 
 - [Foundry](https://getfoundry.sh) (`forge`, `anvil`, `cast`)
-- Node.js (for `web/`)
+- Node.js (for `web/` and `server/`)
 
 ## Build & test
 
@@ -49,7 +54,10 @@ export PRIVATE_KEY=<anvil-printed-test-key>
 export ALANA_OWNER=<address you want as factory owner, e.g. anvil account 0>
 forge script script/Deploy.s.sol:Deploy --rpc-url http://127.0.0.1:8545 --broadcast
 
-# 3. Run the web app (see web/README.md)
+# 3. Run the page-store server (see server/README.md)
+cd server && npm install && npm run dev
+
+# 4. Run the web app (see web/README.md)
 cd web && npm install && npm run dev
 ```
 
