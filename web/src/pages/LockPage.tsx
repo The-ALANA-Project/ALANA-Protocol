@@ -14,7 +14,7 @@ import {
 } from 'wagmi'
 import { ALANA_LOCK_ABI, ERC20_ABI, formatExpiration } from '../lib/contracts'
 import { getLocalLockMeta } from '../lib/localLocks'
-import { buildPublishMessage, fetchPublishedPage, publishPage } from '../lib/pagesApi'
+import { buildPublishMessage, fetchPublishedPage, publishPage, uploadLockImage } from '../lib/pagesApi'
 
 type Status =
   | { kind: 'idle' }
@@ -193,6 +193,7 @@ export function LockPage() {
 
   const [publishDescription, setPublishDescription] = useState('')
   const [publishImageUrl, setPublishImageUrl] = useState('')
+  const [uploadFile, setUploadFile] = useState<File | null>(null)
   const [publishStatus, setPublishStatus] = useState<PublishStatus>({ kind: 'idle' })
 
   useEffect(() => {
@@ -205,6 +206,19 @@ export function LockPage() {
   async function handlePublish() {
     if (!account) return
     try {
+      let imageUrl = publishImageUrl
+
+      if (uploadFile) {
+        setPublishStatus({ kind: 'signing' })
+        const uploadTimestamp = Date.now()
+        const uploadMessage = buildPublishMessage(routeChainId, lockAddress, uploadTimestamp)
+        const uploadSignature = await signMessageAsync({ message: uploadMessage })
+        setPublishStatus({ kind: 'publishing' })
+        imageUrl = await uploadLockImage(routeChainId, lockAddress, uploadFile, uploadTimestamp, uploadSignature)
+        setPublishImageUrl(imageUrl)
+        setUploadFile(null)
+      }
+
       setPublishStatus({ kind: 'signing' })
       const timestamp = Date.now()
       const message = buildPublishMessage(routeChainId, lockAddress, timestamp)
@@ -212,7 +226,7 @@ export function LockPage() {
       setPublishStatus({ kind: 'publishing' })
       await publishPage(routeChainId, lockAddress, {
         description: publishDescription,
-        imageUrl: publishImageUrl,
+        imageUrl,
         timestamp,
         signature,
       })
@@ -314,13 +328,25 @@ export function LockPage() {
             />
           </div>
           <div className="alana-field">
-            <label htmlFor="publishImageUrl">Cover image URL (https://, hosted elsewhere)</label>
+            <label htmlFor="uploadFile">Cover image — upload (stored via Pinata/IPFS) or paste your own link below</label>
+            <input
+              id="uploadFile"
+              type="file"
+              accept="image/*"
+              onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+            />
+          </div>
+          <div className="alana-field">
+            <label htmlFor="publishImageUrl">Cover image URL</label>
             <input
               id="publishImageUrl"
               type="text"
               placeholder="https://…"
               value={publishImageUrl}
-              onChange={(e) => setPublishImageUrl(e.target.value)}
+              onChange={(e) => {
+                setPublishImageUrl(e.target.value)
+                setUploadFile(null)
+              }}
             />
           </div>
           <button

@@ -43,3 +43,29 @@ export async function publishPage(
   }
   return res.json()
 }
+
+/// Uploads an image to Pinata via the server (the API key never reaches the browser), gated by
+/// the same lock-manager signature as publishing. Returns the resulting gateway URL.
+export async function uploadLockImage(
+  chainId: number,
+  address: string,
+  file: File,
+  timestamp: number,
+  signature: string,
+): Promise<string> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('timestamp', String(timestamp))
+  form.append('signature', signature)
+
+  const res = await fetch(`${SERVER_URL}/api/pages/${chainId}/${address}/image`, {
+    method: 'POST',
+    body: form,
+  })
+  if (!res.ok) {
+    const errorBody = await res.json().catch(() => ({}))
+    throw new Error(errorBody.error ?? 'Image upload failed')
+  }
+  const data = await res.json()
+  return data.imageUrl
+}

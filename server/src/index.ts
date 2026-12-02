@@ -1,11 +1,16 @@
 import express from 'express'
 import cors from 'cors'
+import multer from 'multer'
 import { isAddress } from 'viem'
 import { getPage, upsertPage } from './db.js'
 import { verifyPublishRequest } from './verify.js'
+import { pinataConfigured, uploadToPinata } from './pinata.js'
 
 const MAX_DESCRIPTION_LENGTH = 2000
 const MAX_IMAGE_URL_LENGTH = 2000
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024 // 5MB
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES } })
 
 const app = express()
 app.use(cors())
@@ -88,6 +93,54 @@ app.put('/api/pages/:chainId/:address', async (req, res) => {
 
   upsertPage(chainId, address, description, imageUrl)
   res.json({ exists: true, description, imageUrl })
+})
+
+// Image upload — gated by the exact same lock-manager signature as publishing (reuses
+// buildPublishMessage), so uploading still requires proving control of a real lock. Keeps this
+// server's Pinata quota from being an open file-host for anyone who finds the URL.
+app.post<{ chainId: string; address: string }>('/api/pages/:chainId/:address/image', upload.single('file'), async (req, res) => {
+  const parsed = parseChainAndAddress(req, res)
+  if (!parsed) return
+  const { chainId, address } = parsed
+
+  if (!pinataConfigured()) {
+    res.status(501).json({ error: 'Image upload is not configured on this server — paste an existing image URL instead.' })
+    return
+  }
+  if (!req.file) {
+    res.status(400).json({ error: 'file is required' })
+    return
+  }
+  if (!req.file.mimetype.startsWith('image/')) {
+    res.status(400).json({ error: 'file must be an image' })
+    return
+  }
+
+  const timestamp = Number(req.body?.timestamp)
+  const signature = req.body?.signature
+
+  if (!Number.isFinite(timestamp) || typeof signature !== 'string') {
+    res.status(400).json({ error: 'timestamp (number) and signature (string) are required' })
+    return
+  }
+
+  const verdict = await verifyPublishRequest({
+    chainId,
+    lockAddress: address,
+    timestamp,
+    signature: signature as `0x${string}`,
+  })
+  if (!verdict.ok) {
+    res.status(403).json({ error: verdict.reason })
+    return
+  }
+
+  try {
+    const imageUrl = await uploadToPinata(req.file.buffer, req.file.originalname, req.file.mimetype)
+    res.json({ imageUrl })
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Upload failed' })
+  }
 })
 
 const port = Number(process.env.PORT ?? 8787)

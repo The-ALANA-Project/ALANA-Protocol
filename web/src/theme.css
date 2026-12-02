@@ -1,7 +1,12 @@
 /*
-  Brand tokens pulled from the-alana-project.xyz's compiled CSS (2026-12-02):
-  ink #262424, paper #f3f3f3, accent #dcc2fe, destructive #e01f5e,
-  radius 0.625rem, Roboto / Roboto Mono.
+  Brand tokens pulled directly from TheALANAProject-Website source (src/styles/theme.css,
+  src/app/components/AppLayout.tsx, SideShelfMenu.tsx — cloned and read on 2026-12-02, not
+  reverse-engineered from screenshots):
+  ink #262424, paper #f3f3f3, accent #dcc2fe, destructive #e01f5e, muted #d9d9d9,
+  Roboto / Roboto Mono. Cards use 8px radius (rounded-[8px] on CommunityPage/AboutPage card
+  containers); buttons/inputs/nav rows use 4px (rounded-[4px], SideShelfMenu). A one-off 24px
+  bottom-right-only radius exists on hero marketing CTAs — not used here since this app is
+  utility chrome, not a marketing page; said so explicitly rather than silently picking one.
 */
 :root {
   --alana-ink: #262424;
@@ -11,13 +16,11 @@
   --alana-muted: #d9d9d9;
   --alana-destructive: #e01f5e;
   --alana-border: #262424;
-  --alana-radius: 0.625rem;
-  /* Buttons, nav rows and dropdown options on the real site use a tighter 4px radius than
-     cards/surfaces (0.625rem) — pulled directly from the-alana-project.xyz's own markup
-     (`rounded-[4px]` on its header drawer's nav items and CTA button). */
+  --alana-radius: 8px;
   --alana-control-radius: 4px;
   --alana-font-sans: "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --alana-font-mono: "Roboto Mono", "Courier New", monospace;
+  --alana-container-max: 72rem;
   --alana-header-height: 80px;
 
   color-scheme: light;
@@ -58,10 +61,19 @@ h3 {
   opacity: 0.65;
 }
 
+/* 42rem (672px) matches the reading-column width (max-w-2xl) the real site uses for body
+   content; 32px/64px padding matches its header/page container exactly (px-8 md:px-16). */
 .alana-shell {
-  max-width: 560px;
+  max-width: 42rem;
   margin: 0 auto;
-  padding: 48px 20px 80px;
+  padding: 48px 32px 80px;
+}
+
+@media (min-width: 768px) {
+  .alana-shell {
+    padding-left: 64px;
+    padding-right: 64px;
+  }
 }
 
 .alana-card {
@@ -192,6 +204,12 @@ h3 {
 
 /* ---- Header + slide-out nav drawer (matches the-alana-project.xyz's own header/menu) ---- */
 
+/*
+  Exact progressive-enhancement technique from AppLayout.tsx:
+  `bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80` — 95% opaque
+  fallback when backdrop-filter isn't supported, 80% opaque + blur when it is (the blur itself
+  supplies the rest of the "glass" look).
+*/
 .alana-header {
   position: sticky;
   top: 0;
@@ -199,13 +217,26 @@ h3 {
   width: 100%;
   border-bottom: 1px solid var(--alana-ink);
   background: rgba(243, 243, 243, 0.95);
-  backdrop-filter: blur(8px);
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .alana-header {
+    background: rgba(243, 243, 243, 0.8);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
 }
 
 .alana-header-inner {
-  max-width: 72rem;
+  max-width: var(--alana-container-max);
   margin: 0 auto;
-  padding: 0 20px;
+  padding: 0 32px;
+}
+
+@media (min-width: 768px) {
+  .alana-header-inner {
+    padding: 0 64px;
+  }
 }
 
 .alana-header-row {
@@ -231,18 +262,21 @@ h3 {
 }
 
 .alana-logo-button img {
-  height: 24px;
+  height: 28px;
   width: auto;
+  max-width: 140px;
+  object-fit: contain;
 }
 
+/* Borderless icon-only button, exactly as AppLayout.tsx's hamburger: no border, no fill, just
+   an icon-color change on hover (`text-foreground hover:text-accent`). */
 .alana-icon-button {
   display: flex;
   align-items: center;
   justify-content: center;
   width: 40px;
   height: 40px;
-  border: 1px solid var(--alana-ink);
-  border-radius: var(--alana-control-radius);
+  border: none;
   background: transparent;
   color: var(--alana-ink);
   cursor: pointer;
@@ -250,15 +284,25 @@ h3 {
 
 .alana-icon-button:hover {
   color: var(--alana-accent);
-  background: var(--alana-ink);
 }
 
+/* bg-black/50 backdrop-blur-sm from SideShelfMenu.tsx's overlay */
 .alana-drawer-overlay {
   position: fixed;
   inset: 0;
   top: var(--alana-header-height);
-  background: rgba(38, 36, 36, 0.3);
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   z-index: 50;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease-in-out;
+}
+
+.alana-drawer-overlay.open {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .alana-drawer {
@@ -269,12 +313,18 @@ h3 {
   width: 288px;
   max-width: 90vw;
   background: var(--alana-paper);
+  transform: translateX(100%);
+  transition: transform 0.3s ease-in-out;
   border-left: 1px solid var(--alana-ink);
   box-shadow: -10px 0 30px rgba(38, 36, 36, 0.15);
   z-index: 55;
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+}
+
+.alana-drawer.open {
+  transform: translateX(0);
 }
 
 .alana-drawer-nav {
@@ -333,6 +383,25 @@ h3 {
 
 .alana-drawer-socials a:hover {
   color: var(--alana-accent);
+}
+
+/* Connected-wallet identity box — matches SideShelfMenu.tsx's
+   `border border-foreground rounded-[4px] hover:border-accent` pattern. */
+.alana-wallet-box {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 12px 16px;
+  border: 1px solid var(--alana-ink);
+  border-radius: var(--alana-control-radius);
+  background: transparent;
+  color: var(--alana-ink);
+  font-family: var(--alana-font-mono);
+  cursor: pointer;
+}
+
+.alana-wallet-box:hover {
+  border-color: var(--alana-accent);
 }
 
 .alana-field input:focus,

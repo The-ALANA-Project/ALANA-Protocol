@@ -26,7 +26,7 @@ export function Header() {
           </div>
         </div>
       </header>
-      {menuOpen && <NavDrawer onClose={() => setMenuOpen(false)} />}
+      <NavDrawer isOpen={menuOpen} onClose={() => setMenuOpen(false)} />
     </>
   )
 }

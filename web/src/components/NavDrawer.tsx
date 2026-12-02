@@ -6,7 +6,7 @@ function shortAddress(address: string) {
   return `${address.slice(0, 6)}…${address.slice(-4)}`
 }
 
-export function NavDrawer({ onClose }: { onClose: () => void }) {
+export function NavDrawer({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const location = useLocation()
   const { address, isConnected } = useAccount()
   const { connectors, connect, isPending } = useConnect()
@@ -19,8 +19,8 @@ export function NavDrawer({ onClose }: { onClose: () => void }) {
 
   return (
     <>
-      <div className="alana-drawer-overlay" onClick={onClose} />
-      <div className="alana-drawer" role="dialog" aria-modal="true" aria-label="Navigation menu">
+      <div className={`alana-drawer-overlay ${isOpen ? 'open' : ''}`} onClick={onClose} aria-hidden="true" />
+      <div className={`alana-drawer ${isOpen ? 'open' : ''}`} role="dialog" aria-modal="true" aria-label="Navigation menu">
         <nav className="alana-drawer-nav" aria-label="Site navigation">
           {navItems.map((item) =>
             'to' in item ? (
@@ -49,14 +49,11 @@ export function NavDrawer({ onClose }: { onClose: () => void }) {
         <div className="alana-drawer-divider" />
         <div className="alana-drawer-section">
           {isConnected && address ? (
-            <button
-              type="button"
-              className="alana-button"
-              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
-              onClick={() => disconnect()}
-            >
-              <WalletIcon />
-              {shortAddress(address)} · Disconnect
+            <button type="button" className="alana-wallet-box" onClick={() => disconnect()}>
+              <span className="alana-eyebrow" style={{ opacity: 1 }}>
+                {shortAddress(address)}
+              </span>
+              <span style={{ marginLeft: 'auto', fontSize: '0.8rem', opacity: 0.6 }}>Disconnect</span>
             </button>
           ) : (
             <button
