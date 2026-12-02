@@ -8,7 +8,7 @@ export function HomePage() {
   const locks = listLocalLocks(chainId)
 
   return (
-    <div className="alana-shell">
+    <div className="alana-shell alana-shell-wide">
       <p className="alana-eyebrow">Membership prototype</p>
       <h2 style={{ marginBottom: 24 }}>Create a membership to test</h2>
 

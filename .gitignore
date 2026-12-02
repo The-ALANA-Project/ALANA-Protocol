@@ -11,6 +11,7 @@ deployments/31337.json
 # Env / secrets
 .env
 .env.*
+!.env.example
 
 # Node (web/, server/)
 node_modules/

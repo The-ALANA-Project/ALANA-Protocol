@@ -39,7 +39,9 @@ export function CreateLockForm() {
   const [name, setName] = useState('')
   const [symbol, setSymbol] = useState('')
   const [description, setDescription] = useState('')
-  const [imageDataUrl, setImageDataUrl] = useState<string | null>(null)
+  const [uploadedDataUrl, setUploadedDataUrl] = useState<string | null>(null)
+  const [pastedImageUrl, setPastedImageUrl] = useState('')
+  const [fileInputKey, setFileInputKey] = useState(0)
   const [currency, setCurrency] = useState<Currency>('ETH')
   const [price, setPrice] = useState('0')
   const [isLifetime, setIsLifetime] = useState(false)
@@ -52,19 +54,29 @@ export function CreateLockForm() {
 
   const effectiveLockManager = lockManager || account || ''
   const priceAsUsd = currency === 'ETH' && ethUsdPrice ? Number(price || '0') * ethUsdPrice : null
+  const imagePreview = uploadedDataUrl || pastedImageUrl || null
 
   function handleImageChange(file: File | null) {
     if (!file) {
-      setImageDataUrl(null)
+      setUploadedDataUrl(null)
       return
     }
     if (file.size > MAX_IMAGE_BYTES) {
       setStatus({ kind: 'error', message: 'Image too large for local storage — please use one under 2MB.' })
       return
     }
+    setPastedImageUrl('')
     const reader = new FileReader()
-    reader.onload = () => setImageDataUrl(reader.result as string)
+    reader.onload = () => setUploadedDataUrl(reader.result as string)
     reader.readAsDataURL(file)
+  }
+
+  function handlePastedUrlChange(value: string) {
+    setPastedImageUrl(value)
+    if (value) {
+      setUploadedDataUrl(null)
+      setFileInputKey((k) => k + 1) // remounts the file input so its displayed filename clears too
+    }
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -145,7 +157,7 @@ export function CreateLockForm() {
         chainId: targetChainId,
         address: lockAddress,
         description,
-        imageDataUrl,
+        imageDataUrl: imagePreview,
         createdAt: Date.now(),
       })
 
@@ -157,115 +169,149 @@ export function CreateLockForm() {
 
   return (
     <form className="alana-card" onSubmit={handleSubmit}>
-      <ChainSelector value={targetChainId} onChange={setTargetChainId} />
-
-      <div className="alana-field">
-        <label htmlFor="name">Membership name</label>
-        <input id="name" type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="ALANA Membership Pass" />
-      </div>
-
-      <div className="alana-field">
-        <label htmlFor="symbol">Symbol</label>
-        <input id="symbol" type="text" required value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} placeholder="ALANA" />
-      </div>
-
-      <div className="alana-field">
-        <label htmlFor="description">Description (shown on the buy page, stored in this browser only)</label>
-        <textarea id="description" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
-      </div>
-
-      <div className="alana-field">
-        <label htmlFor="image">Cover image (stored in this browser only — not on-chain)</label>
-        <input id="image" type="file" accept="image/*" onChange={(e) => handleImageChange(e.target.files?.[0] ?? null)} />
-      </div>
-
-      <div className="alana-field">
-        <label htmlFor="price">Price</label>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <input
-            id="price"
-            type="number"
-            min="0"
-            step="any"
-            style={{ flex: 1 }}
-            value={price}
-            onChange={(e) => setPrice(e.target.value)}
-          />
-          <Dropdown
-            value={currency}
-            onChange={(v) => setCurrency(v as Currency)}
-            style={{ flex: '0 0 130px' }}
-            options={[
-              { value: 'ETH', label: 'ETH' },
-              { value: 'USDC', label: usdcAvailable ? 'USDC' : 'USDC (not set up)', disabled: !usdcAvailable },
-            ]}
-          />
-        </div>
-        {currency === 'ETH' && (
-          <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
-            {ethUsdPrice
-              ? `~$${priceAsUsd?.toFixed(2)} at the current rate ($${ethUsdPrice.toLocaleString()}/ETH, updates every 2 min)`
-              : 'Loading live ETH price…'}
-            {' — buyers always pay the fixed ETH amount above, not a live-converted price.'}
+      <div className="alana-form-grid">
+        <div className="alana-form-col">
+          <p className="alana-eyebrow" style={{ marginBottom: 10 }}>
+            Cover image
           </p>
-        )}
-        {currency === 'USDC' && (
-          <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
-            Stable — buyers pay exactly this USDC amount regardless of ETH's price.
-          </p>
-        )}
-      </div>
-
-      <div className="alana-checkbox-row">
-        <input id="lifetime" type="checkbox" checked={isLifetime} onChange={(e) => setIsLifetime(e.target.checked)} />
-        <label htmlFor="lifetime">Lifetime membership (never expires)</label>
-      </div>
-
-      {!isLifetime && (
-        <div className="alana-field">
-          <label htmlFor="duration">Membership duration</label>
-          <div style={{ display: 'flex', gap: 8 }}>
+          {imagePreview ? (
+            <img className="alana-lock-image" src={imagePreview} alt="" style={{ marginBottom: 14 }} />
+          ) : (
+            <div className="alana-lock-image alana-lock-image-placeholder" style={{ marginBottom: 14 }}>
+              No image yet
+            </div>
+          )}
+          <div className="alana-field">
+            <label htmlFor="image">Upload (stored in this browser only — not on-chain)</label>
             <input
-              id="duration"
-              type="number"
-              min="1"
-              style={{ flex: 1 }}
-              value={durationValue}
-              onChange={(e) => setDurationValue(e.target.value)}
+              key={fileInputKey}
+              id="image"
+              type="file"
+              accept="image/*"
+              onChange={(e) => handleImageChange(e.target.files?.[0] ?? null)}
             />
-            <Dropdown
-              value={durationUnit}
-              onChange={(v) => setDurationUnit(v as typeof durationUnit)}
-              style={{ flex: '0 0 130px' }}
-              options={[
-                { value: 'minutes', label: 'minutes' },
-                { value: 'hours', label: 'hours' },
-                { value: 'days', label: 'days' },
-              ]}
+          </div>
+          <div className="alana-field">
+            <label htmlFor="imageUrl">Or paste an existing image link</label>
+            <input
+              id="imageUrl"
+              type="text"
+              placeholder="https://…"
+              value={pastedImageUrl}
+              onChange={(e) => handlePastedUrlChange(e.target.value)}
             />
           </div>
         </div>
-      )}
 
-      <div className="alana-field">
-        <label htmlFor="maxKeys">Max members (supply cap)</label>
-        <input id="maxKeys" type="number" min="1" step="1" value={maxKeys} onChange={(e) => setMaxKeys(e.target.value)} />
+        <div className="alana-form-col">
+          <ChainSelector value={targetChainId} onChange={setTargetChainId} />
+
+          <div className="alana-field">
+            <label htmlFor="name">Membership name</label>
+            <input id="name" type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="ALANA Membership Pass" />
+          </div>
+
+          <div className="alana-field">
+            <label htmlFor="symbol">Symbol</label>
+            <input id="symbol" type="text" required value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} placeholder="ALANA" />
+          </div>
+
+          <div className="alana-field">
+            <label htmlFor="description">Description (shown on the buy page, stored in this browser only)</label>
+            <textarea id="description" rows={4} value={description} onChange={(e) => setDescription(e.target.value)} />
+          </div>
+        </div>
       </div>
 
-      <div className="alana-checkbox-row">
-        <input id="transferable" type="checkbox" checked={transferable} onChange={(e) => setTransferable(e.target.checked)} />
-        <label htmlFor="transferable">Keys are transferable (unchecked = soulbound)</label>
-      </div>
+      <div className="alana-form-block">
+        <div className="alana-field">
+          <label htmlFor="price">Price</label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              id="price"
+              type="number"
+              min="0"
+              step="any"
+              style={{ flex: 1 }}
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+            />
+            <Dropdown
+              value={currency}
+              onChange={(v) => setCurrency(v as Currency)}
+              style={{ flex: '0 0 130px' }}
+              options={[
+                { value: 'ETH', label: 'ETH' },
+                { value: 'USDC', label: usdcAvailable ? 'USDC' : 'USDC (not set up)', disabled: !usdcAvailable },
+              ]}
+            />
+          </div>
+          {currency === 'ETH' && (
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              {ethUsdPrice
+                ? `~$${priceAsUsd?.toFixed(2)} at the current rate ($${ethUsdPrice.toLocaleString()}/ETH, updates every 2 min)`
+                : 'Loading live ETH price…'}
+              {' — buyers always pay the fixed ETH amount above, not a live-converted price.'}
+            </p>
+          )}
+          {currency === 'USDC' && (
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              Stable — buyers pay exactly this USDC amount regardless of ETH's price.
+            </p>
+          )}
+        </div>
 
-      <div className="alana-field">
-        <label htmlFor="lockManager">Lock manager address</label>
-        <input
-          id="lockManager"
-          type="text"
-          placeholder={account ?? '0x…'}
-          value={lockManager}
-          onChange={(e) => setLockManager(e.target.value)}
-        />
+        <div className="alana-checkbox-row">
+          <input id="lifetime" type="checkbox" checked={isLifetime} onChange={(e) => setIsLifetime(e.target.checked)} />
+          <label htmlFor="lifetime">Lifetime membership (never expires)</label>
+        </div>
+
+        {!isLifetime && (
+          <div className="alana-field">
+            <label htmlFor="duration">Membership duration</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="duration"
+                type="number"
+                min="1"
+                style={{ flex: 1 }}
+                value={durationValue}
+                onChange={(e) => setDurationValue(e.target.value)}
+              />
+              <Dropdown
+                value={durationUnit}
+                onChange={(v) => setDurationUnit(v as typeof durationUnit)}
+                style={{ flex: '0 0 130px' }}
+                options={[
+                  { value: 'minutes', label: 'minutes' },
+                  { value: 'hours', label: 'hours' },
+                  { value: 'days', label: 'days' },
+                ]}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="alana-field">
+          <label htmlFor="maxKeys">Max members (supply cap)</label>
+          <input id="maxKeys" type="number" min="1" step="1" value={maxKeys} onChange={(e) => setMaxKeys(e.target.value)} />
+        </div>
+
+        <div className="alana-checkbox-row">
+          <input id="transferable" type="checkbox" checked={transferable} onChange={(e) => setTransferable(e.target.checked)} />
+          <label htmlFor="transferable">Keys are transferable (unchecked = soulbound)</label>
+        </div>
+
+        <div className="alana-field">
+          <label htmlFor="lockManager">Lock manager address</label>
+          <input
+            id="lockManager"
+            type="text"
+            placeholder={account ?? '0x…'}
+            value={lockManager}
+            onChange={(e) => setLockManager(e.target.value)}
+          />
+        </div>
       </div>
 
       {wrongNetwork && (

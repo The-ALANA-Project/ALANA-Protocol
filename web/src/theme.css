@@ -76,6 +76,12 @@ h3 {
   }
 }
 
+/* The create form needs room for a real two-column layout; the buy page stays at the
+   narrower reading-column width since it's single-column content. */
+.alana-shell-wide {
+  max-width: 60rem;
+}
+
 .alana-card {
   background: #fff;
   border: 1px solid var(--alana-border);
@@ -479,6 +485,41 @@ h3 {
   border: 1px solid var(--alana-border);
   margin-bottom: 20px;
   background: var(--alana-muted);
+}
+
+.alana-lock-image-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--alana-ink);
+  opacity: 0.4;
+  font-family: var(--alana-font-mono);
+  font-size: 0.85rem;
+}
+
+/* Two-column create form on desktop: image/upload left, identity/chain right, single column
+   below ~900px so the mobile flow stays exactly as it was. */
+.alana-form-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 28px;
+  margin-bottom: 24px;
+}
+
+@media (min-width: 900px) {
+  .alana-form-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.alana-form-col {
+  display: flex;
+  flex-direction: column;
+}
+
+.alana-form-block {
+  border-top: 1px solid var(--alana-muted);
+  padding-top: 20px;
 }
 
 .alana-price-row {
