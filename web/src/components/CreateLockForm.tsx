@@ -22,7 +22,7 @@ type Status =
   | { kind: 'pending'; hash: `0x${string}` }
   | { kind: 'error'; message: string }
 
-export function CreateLockForm() {
+export function CreateLockForm({ name, onNameChange }: { name: string; onNameChange: (name: string) => void }) {
   const connectedChainId = useChainId()
   const { address: account, isConnected } = useAccount()
   const { switchChain } = useSwitchChain()
@@ -36,7 +36,6 @@ export function CreateLockForm() {
   const wrongNetwork = isConnected && connectedChainId !== targetChainId
   const usdcAvailable = Boolean(deployment && deployment.usdc !== zeroAddress)
 
-  const [name, setName] = useState('')
   const [symbol, setSymbol] = useState('')
   const [description, setDescription] = useState('')
   const [uploadedDataUrl, setUploadedDataUrl] = useState<string | null>(null)
@@ -218,7 +217,7 @@ export function CreateLockForm() {
 
           <div className="alana-field">
             <label htmlFor="name">Membership name</label>
-            <input id="name" type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="ALANA Membership Pass" />
+            <input id="name" type="text" required value={name} onChange={(e) => onNameChange(e.target.value)} placeholder="ALANA Membership Pass" />
           </div>
 
           <div className="alana-field">

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useChainId } from 'wagmi'
 import { CreateLockForm } from '../components/CreateLockForm'
@@ -6,11 +7,12 @@ import { listLocalLocks } from '../lib/localLocks'
 export function HomePage() {
   const chainId = useChainId()
   const locks = listLocalLocks(chainId)
+  const [name, setName] = useState('')
 
   return (
     <div className="alana-shell alana-shell-wide">
-      <p className="alana-eyebrow">Membership prototype</p>
-      <h2 style={{ marginBottom: 24 }}>Create a membership to test</h2>
+      <p className="alana-eyebrow">Membership Contract Form</p>
+      <h2 style={{ marginBottom: 24 }}>{name || 'My Membership'}</h2>
 
       {locks.length > 0 && (
         <div style={{ marginBottom: 32 }}>
@@ -25,7 +27,7 @@ export function HomePage() {
         </div>
       )}
 
-      <CreateLockForm />
+      <CreateLockForm name={name} onNameChange={setName} />
 
       <p style={{ fontSize: '0.8rem', opacity: 0.6, marginTop: 24 }}>
         Cover images and descriptions are stored only in this browser (no backend). On-chain
