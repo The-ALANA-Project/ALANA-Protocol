@@ -5,15 +5,20 @@ import {ERC721Upgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC72
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 /// @title AlanaLock
 /// @notice A single membership "lock": an ERC-721 key that is valid until it expires.
 /// @dev Deployed as an EIP-1167 minimal proxy clone of this implementation by AlanaFactory.
 ///      One key per address: buying again extends the existing key instead of minting a new one.
-///      `transferable` and "lifetime" (zero expiration duration) are creator-chosen settings at
-///      creation time, not global behavior. There is no protocol fee, no global metadata
-///      fallback, and no external price hook — `keyPrice` is the only input to what a buyer pays.
+///      `transferable`, "lifetime" (zero expiration duration), and `paymentToken` are
+///      creator-chosen settings at creation time, not global behavior. There is no protocol fee,
+///      no global metadata fallback, and no external price hook — `keyPrice` is the only input to
+///      what a buyer pays, in whichever currency the lock was created with.
 contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient {
+    using SafeERC20 for IERC20;
+
     uint256 public constant LIFETIME = type(uint256).max;
 
     address public lockManager;
@@ -22,6 +27,7 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     uint256 public maxKeys;
     uint256 public totalSupply;
     bool public transferable;
+    address public paymentToken; // address(0) = native ETH; otherwise an ERC-20 (e.g. USDC)
 
     string private _baseTokenURI;
     uint256 private _nextTokenId;
@@ -34,13 +40,14 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     event KeyPriceUpdated(uint256 oldPrice, uint256 newPrice);
     event BaseTokenURIUpdated(string newBaseTokenURI);
     event LockManagerTransferred(address indexed oldManager, address indexed newManager);
-    event Withdrawal(address indexed to, uint256 amount);
+    event Withdrawal(address indexed to, address indexed token, uint256 amount);
 
     error NotLockManager();
     error ZeroAddress();
     error ZeroMaxKeys();
     error PriceMismatch(uint256 expected, uint256 actual);
     error InsufficientPayment(uint256 expected, uint256 sent);
+    error UnexpectedNativePayment();
     error LockSoldOut();
     error ArrayLengthMismatch();
     error KeysAreNonTransferable();
@@ -59,6 +66,8 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     /// @param _expirationDuration Seconds a purchase adds to a key. Pass 0 for a lifetime
     ///        membership that never expires.
     /// @param _transferable Whether keys may be sent to another address after purchase.
+    /// @param _paymentToken address(0) for native ETH, otherwise an ERC-20 token address
+    ///        (e.g. USDC) that `keyPrice` is denominated in.
     function initialize(
         address _lockManager,
         string memory _name,
@@ -67,7 +76,8 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
         uint256 _expirationDuration,
         uint256 _maxKeys,
         string memory baseURI_,
-        bool _transferable
+        bool _transferable,
+        address _paymentToken
     ) external initializer {
         if (_lockManager == address(0)) revert ZeroAddress();
         if (_maxKeys == 0) revert ZeroMaxKeys();
@@ -80,15 +90,24 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
         maxKeys = _maxKeys;
         _baseTokenURI = baseURI_;
         transferable = _transferable;
+        paymentToken = _paymentToken;
     }
 
     /// @notice Buy or extend a membership key. Reverts if the live price has moved since the
-    ///         caller last quoted it (`expectedPrice`), and reverts on any msg.value mismatch
-    ///         rather than accepting or silently keeping an overpayment.
+    ///         caller last quoted it (`expectedPrice`), and reverts on any payment mismatch
+    ///         rather than accepting or silently keeping an overpayment. Pays in native ETH if
+    ///         `paymentToken == address(0)`, otherwise pulls `keyPrice` of `paymentToken` from
+    ///         the caller via `transferFrom` — the caller must have approved this lock first.
     function purchase(address recipient, uint256 expectedPrice) external payable nonReentrant {
         if (recipient == address(0)) revert ZeroAddress();
         if (expectedPrice != keyPrice) revert PriceMismatch(expectedPrice, keyPrice);
-        if (msg.value != keyPrice) revert InsufficientPayment(keyPrice, msg.value);
+
+        if (paymentToken == address(0)) {
+            if (msg.value != keyPrice) revert InsufficientPayment(keyPrice, msg.value);
+        } else {
+            if (msg.value != 0) revert UnexpectedNativePayment();
+            IERC20(paymentToken).safeTransferFrom(msg.sender, address(this), keyPrice);
+        }
 
         uint256 tokenId = keyOf[recipient];
         uint256 newExpiration;
@@ -108,7 +127,7 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
         }
 
         keyExpirationTimestampForId[tokenId] = newExpiration;
-        emit KeyPurchased(recipient, tokenId, msg.value, newExpiration);
+        emit KeyPurchased(recipient, tokenId, keyPrice, newExpiration);
     }
 
     /// @notice Lock-manager-granted keys, free of charge (e.g. migrating members from an old lock).
@@ -172,10 +191,17 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
 
     function withdraw(address payable to) external nonReentrant onlyLockManager {
         if (to == address(0)) revert ZeroAddress();
-        uint256 balance = address(this).balance;
-        emit Withdrawal(to, balance);
-        (bool success,) = to.call{value: balance}("");
-        require(success, "withdraw failed");
+
+        if (paymentToken == address(0)) {
+            uint256 balance = address(this).balance;
+            emit Withdrawal(to, paymentToken, balance);
+            (bool success,) = to.call{value: balance}("");
+            require(success, "withdraw failed");
+        } else {
+            uint256 balance = IERC20(paymentToken).balanceOf(address(this));
+            emit Withdrawal(to, paymentToken, balance);
+            IERC20(paymentToken).safeTransfer(to, balance);
+        }
     }
 
     /// @dev `keyOf` tracks one key per address, so a transfer must move that bookkeeping too and

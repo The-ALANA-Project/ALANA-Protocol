@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { formatEther, type Address } from 'viem'
+import { formatEther, formatUnits, zeroAddress, type Address } from 'viem'
 import {
   useAccount,
   useBalance,
@@ -10,13 +10,13 @@ import {
   useSwitchChain,
   useWriteContract,
 } from 'wagmi'
-import { ALANA_LOCK_ABI, formatExpiration } from '../lib/contracts'
+import { ALANA_LOCK_ABI, ERC20_ABI, formatExpiration } from '../lib/contracts'
 import { getLocalLockMeta } from '../lib/localLocks'
 
 type Status =
   | { kind: 'idle' }
-  | { kind: 'awaiting-signature' }
-  | { kind: 'pending'; hash: `0x${string}` }
+  | { kind: 'awaiting-signature'; action: 'approve' | 'purchase' }
+  | { kind: 'pending'; action: 'approve' | 'purchase'; hash: `0x${string}` }
   | { kind: 'success' }
   | { kind: 'error'; message: string }
 
@@ -43,6 +43,7 @@ export function LockPage() {
   const { data: maxKeysRaw } = useReadContract({ ...base, functionName: 'maxKeys' })
   const { data: totalSupplyRaw, refetch: refetchTotalSupply } = useReadContract({ ...base, functionName: 'totalSupply' })
   const { data: transferableRaw } = useReadContract({ ...base, functionName: 'transferable' })
+  const { data: paymentTokenRaw } = useReadContract({ ...base, functionName: 'paymentToken' })
 
   const accountEnabled = { query: { enabled: Boolean(account) } }
   const { data: hasValidKeyRaw, refetch: refetchHasValidKey } = useReadContract({
@@ -63,7 +64,6 @@ export function LockPage() {
     args: [account as Address],
     ...accountEnabled,
   })
-  const { data: balance } = useBalance({ address: account, chainId: routeChainId })
 
   const name = nameRaw as string | undefined
   const keyPrice = keyPriceRaw as bigint | undefined
@@ -74,33 +74,97 @@ export function LockPage() {
   const hasValidKey = hasValidKeyRaw as boolean | undefined
   const expirationTimestamp = expirationTimestampRaw as bigint | undefined
   const tokenId = tokenIdRaw as bigint | undefined
+  const paymentToken = paymentTokenRaw as Address | undefined
+
+  const isErc20 = Boolean(paymentToken && paymentToken !== zeroAddress)
+
+  // ERC-20 (e.g. USDC) path: read token metadata/balance/allowance. Only enabled once we know
+  // this lock actually uses a token, to avoid firing reads against the zero address.
+  const erc20Base = { address: paymentToken as Address, abi: ERC20_ABI, chainId: routeChainId } as const
+  const erc20Enabled = { query: { enabled: isErc20 } }
+  const { data: tokenSymbolRaw } = useReadContract({ ...erc20Base, functionName: 'symbol', ...erc20Enabled })
+  const { data: tokenDecimalsRaw } = useReadContract({ ...erc20Base, functionName: 'decimals', ...erc20Enabled })
+  const { data: tokenBalanceRaw, refetch: refetchTokenBalance } = useReadContract({
+    ...erc20Base,
+    functionName: 'balanceOf',
+    args: [account as Address],
+    query: { enabled: isErc20 && Boolean(account) },
+  })
+  const { data: allowanceRaw, refetch: refetchAllowance } = useReadContract({
+    ...erc20Base,
+    functionName: 'allowance',
+    args: [account as Address, lockAddress],
+    query: { enabled: isErc20 && Boolean(account) },
+  })
+
+  const tokenSymbol = tokenSymbolRaw as string | undefined
+  const tokenDecimals = tokenDecimalsRaw as number | undefined
+  const tokenBalance = tokenBalanceRaw as bigint | undefined
+  const allowance = allowanceRaw as bigint | undefined
+
+  const { data: nativeBalance } = useBalance({ address: account, chainId: routeChainId, query: { enabled: !isErc20 } })
 
   const soldOut = Boolean(!hasValidKey && totalSupply !== undefined && maxKeys !== undefined && totalSupply >= maxKeys)
-  const insufficientFunds = Boolean(balance && keyPrice !== undefined && balance.value < keyPrice)
+  const insufficientFunds = isErc20
+    ? Boolean(tokenBalance !== undefined && keyPrice !== undefined && tokenBalance < keyPrice)
+    : Boolean(nativeBalance && keyPrice !== undefined && nativeBalance.value < keyPrice)
+  const needsApproval = isErc20 && Boolean(keyPrice !== undefined && (allowance === undefined || allowance < keyPrice))
   const isBusy = status.kind === 'awaiting-signature' || status.kind === 'pending'
+
+  async function handleApprove() {
+    if (!paymentToken || keyPrice === undefined || !publicClient) return
+    try {
+      setStatus({ kind: 'awaiting-signature', action: 'approve' })
+      const hash = await writeContractAsync({
+        address: paymentToken,
+        abi: ERC20_ABI,
+        functionName: 'approve',
+        args: [lockAddress, keyPrice],
+        chainId: routeChainId,
+      })
+      setStatus({ kind: 'pending', action: 'approve', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchAllowance()
+      setStatus({ kind: 'idle' })
+    } catch (err) {
+      setStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Approval failed.' })
+    }
+  }
 
   async function handleBuy() {
     if (!account || keyPrice === undefined || !publicClient) return
     try {
-      setStatus({ kind: 'awaiting-signature' })
+      setStatus({ kind: 'awaiting-signature', action: 'purchase' })
       const hash = await writeContractAsync({
         address: lockAddress,
         abi: ALANA_LOCK_ABI,
         functionName: 'purchase',
         args: [account, keyPrice],
-        value: keyPrice,
+        value: isErc20 ? 0n : keyPrice,
         chainId: routeChainId,
       })
-      setStatus({ kind: 'pending', hash })
+      setStatus({ kind: 'pending', action: 'purchase', hash })
       await publicClient.waitForTransactionReceipt({ hash })
-      await Promise.all([refetchHasValidKey(), refetchExpiration(), refetchTokenId(), refetchTotalSupply()])
+      await Promise.all([
+        refetchHasValidKey(),
+        refetchExpiration(),
+        refetchTokenId(),
+        refetchTotalSupply(),
+        ...(isErc20 ? [refetchTokenBalance(), refetchAllowance()] : []),
+      ])
       setStatus({ kind: 'success' })
     } catch (err) {
       setStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Transaction failed.' })
     }
   }
 
-  const title = localMeta?.description ? String(name ?? 'Membership') : String(name ?? 'Membership')
+  const title = String(name ?? 'Membership')
+  const priceLabel =
+    keyPrice === undefined
+      ? '—'
+      : isErc20
+        ? `${formatUnits(keyPrice, tokenDecimals ?? 6)} ${tokenSymbol ?? 'token'}`
+        : `${formatEther(keyPrice)} ETH`
 
   return (
     <div className="alana-shell">
@@ -117,7 +181,7 @@ export function LockPage() {
 
       <div className="alana-card" style={{ marginTop: 20 }}>
         <div className="alana-price-row">
-          <span className="alana-price">{keyPrice !== undefined ? `${formatEther(keyPrice)} ETH` : '—'}</span>
+          <span className="alana-price">{priceLabel}</span>
           <span className="alana-eyebrow">
             {expirationDuration === 0n ? 'Lifetime' : expirationDuration !== undefined ? 'Membership' : ''}
           </span>
@@ -146,7 +210,9 @@ export function LockPage() {
         )}
 
         {isConnected && !wrongNetwork && insufficientFunds && (
-          <div className="alana-status alana-status-error">Insufficient balance to buy this membership.</div>
+          <div className="alana-status alana-status-error">
+            Insufficient {isErc20 ? (tokenSymbol ?? 'token') : 'ETH'} balance to buy this membership.
+          </div>
         )}
 
         {isConnected && !wrongNetwork && soldOut && (
@@ -157,15 +223,19 @@ export function LockPage() {
           className="alana-button"
           style={{ marginTop: 16 }}
           disabled={!isConnected || wrongNetwork || insufficientFunds || soldOut || isBusy || keyPrice === undefined}
-          onClick={handleBuy}
+          onClick={needsApproval ? handleApprove : handleBuy}
         >
           {status.kind === 'awaiting-signature'
             ? 'Confirm in wallet…'
             : status.kind === 'pending'
-              ? 'Confirming…'
-              : hasValidKey
-                ? 'Extend membership'
-                : 'Buy membership'}
+              ? status.action === 'approve'
+                ? 'Approving…'
+                : 'Confirming…'
+              : needsApproval
+                ? `Approve ${tokenSymbol ?? 'token'}`
+                : hasValidKey
+                  ? 'Extend membership'
+                  : 'Buy membership'}
         </button>
 
         {status.kind === 'error' && <div className="alana-status alana-status-error">{status.message}</div>}

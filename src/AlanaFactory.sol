@@ -7,19 +7,25 @@ import {AlanaLock} from "./AlanaLock.sol";
 
 /// @title AlanaFactory
 /// @notice Deploys independent AlanaLock clones (EIP-1167). The factory owner may only register
-///         new lock templates — it has no power over any lock once created: no fee, no metadata,
-///         no upgrade, no withdraw. Uses Ownable2Step so a future handoff to a Safe multisig is
-///         a safe two-step transfer (transferOwnership, then the Safe calls acceptOwnership).
+///         new lock templates and the USDC address new locks may optionally settle in — it has no
+///         power over any lock once created: no fee, no metadata, no upgrade, no withdraw.
+///         Changing the registered USDC address never affects locks that already captured a
+///         payment token at creation (see `AlanaLock.paymentToken`, set once and immutable).
+///         Uses Ownable2Step so a future handoff to a Safe multisig is a safe two-step transfer
+///         (transferOwnership, then the Safe calls acceptOwnership).
 contract AlanaFactory is Ownable2Step {
     address public currentTemplate;
+    address public usdcToken; // address(0) until registered by the owner
     mapping(address => address) public implementationOf; // lock clone => implementation it was cloned from
 
     event TemplateRegistered(address indexed implementation);
+    event UsdcTokenRegistered(address indexed token);
     event LockCreated(
         address indexed lock, address indexed creator, address indexed lockManager, address implementation
     );
 
     error NoTemplateRegistered();
+    error UsdcNotConfigured();
     error ZeroAddress();
 
     constructor(address initialOwner) Ownable(initialOwner) {}
@@ -30,30 +36,59 @@ contract AlanaFactory is Ownable2Step {
         emit TemplateRegistered(implementation);
     }
 
-    /// @notice Anyone may create a lock; the factory does not gate membership creation.
+    /// @notice Registers the USDC token address new locks may opt into at creation. Only affects
+    ///         locks created after this call — existing locks keep whatever payment token they
+    ///         were created with.
+    function setUsdcToken(address token) external onlyOwner {
+        if (token == address(0)) revert ZeroAddress();
+        usdcToken = token;
+        emit UsdcTokenRegistered(token);
+    }
+
     /// @param expirationDuration Seconds a purchase adds to a key; pass 0 for a lifetime
     ///        membership that never expires.
     /// @param transferable Whether keys on this lock may be sent to another address.
-    function createLock(
-        string calldata name,
-        string calldata symbol,
-        uint256 keyPrice,
-        uint256 expirationDuration,
-        uint256 maxKeys,
-        string calldata baseTokenURI,
-        address lockManager,
-        bool transferable
-    ) external returns (address lock) {
+    /// @param payInUsdc If true, the lock settles in the factory's currently registered USDC
+    ///        token (reverts if none is registered) instead of native ETH. The creator picks the
+    ///        currency; the factory does not pick it for them.
+    struct CreateLockParams {
+        string name;
+        string symbol;
+        uint256 keyPrice;
+        uint256 expirationDuration;
+        uint256 maxKeys;
+        string baseTokenURI;
+        address lockManager;
+        bool transferable;
+        bool payInUsdc;
+    }
+
+    /// @notice Anyone may create a lock; the factory does not gate membership creation.
+    function createLock(CreateLockParams calldata params) external returns (address lock) {
         address template = currentTemplate;
         if (template == address(0)) revert NoTemplateRegistered();
+
+        address paymentToken = address(0);
+        if (params.payInUsdc) {
+            paymentToken = usdcToken;
+            if (paymentToken == address(0)) revert UsdcNotConfigured();
+        }
 
         lock = Clones.clone(template);
         implementationOf[lock] = template;
 
         AlanaLock(lock).initialize(
-            lockManager, name, symbol, keyPrice, expirationDuration, maxKeys, baseTokenURI, transferable
+            params.lockManager,
+            params.name,
+            params.symbol,
+            params.keyPrice,
+            params.expirationDuration,
+            params.maxKeys,
+            params.baseTokenURI,
+            params.transferable,
+            paymentToken
         );
 
-        emit LockCreated(lock, msg.sender, lockManager, template);
+        emit LockCreated(lock, msg.sender, params.lockManager, template);
     }
 }

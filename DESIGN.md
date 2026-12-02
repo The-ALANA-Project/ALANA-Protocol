@@ -73,6 +73,21 @@ every lock:
 - **Lifetime membership** — passing `expirationDuration = 0` creates a membership that never
   expires (`keyExpirationTimestampFor` returns `LIFETIME`, i.e. `type(uint256).max`). Re-buying a
   lifetime key reverts (`AlreadyLifetimeMember`) rather than silently taking payment for nothing.
+- **Payment currency** — a lock settles in native ETH (`paymentToken == address(0)`) or in the
+  factory's currently-registered USDC token (`payInUsdc = true` at creation), captured immutably
+  into the lock. Decided 2026-12-02: creators choose per lock rather than the protocol picking one
+  currency for everyone — Stella's reasoning was that ETH's volatility is a real cost some
+  creators won't want to accept, and "who are we to make that decision for them?" The factory
+  owner's `setUsdcToken` only affects *future* `createLock` calls; changing it never touches a
+  lock that already captured a payment token (`test_CreateLockWithUsdcCapturesFactorysCurrentUsdcToken`).
+  USDC purchases use `SafeERC20.safeTransferFrom(msg.sender, ...)` — the buyer approves their own
+  purchase from their own wallet, which is exactly the safe pattern security lesson #5 called for
+  ("exact-amount approvals... from the buyer only"), not a service-wallet approval. The only token
+  address a lock can ever use is one the factory owner explicitly registered (not arbitrary
+  creator-supplied input), so there's no path to a malicious fake-USDC token on an ALANA lock.
+  The frontend also shows a live, informational ETH/USD reference price (public CoinGecko API,
+  refreshed every 2 minutes) when a creator is pricing in ETH — this is display-only and never
+  affects what's actually stored on-chain or what a buyer pays.
 
 ## Simplifications vs. full Unlock semantics (documented, not hidden)
 
@@ -136,14 +151,18 @@ would hold/route buyer funds before forwarding them.
 ## Verification run (local, 2026-12-02)
 
 - `forge build` — compiles clean (lint warnings only, no errors)
-- `forge test` — 41/41 passing, including a 256-run fuzz test on purchase accounting invariants
-- `forge coverage` — `src/`: 100% lines, 98.9% statements, 89.3% branches (exceeds the 90%-line
+- `forge test` — 49/49 passing, including a 256-run fuzz test on purchase accounting invariants
+  and a full ETH + USDC purchase/withdraw path (approve → purchase → withdraw, insufficient
+  allowance, native value sent alongside a token purchase)
+- `forge coverage` — `src/`: 100% lines, 99.0% statements, 90%+ branches (exceeds the 90%-line
   target; branch gaps are defensive checks exercised indirectly rather than directly)
 - `slither` (run per-file via direct solc invocation — see note below) — no High/Medium findings
-  in `AlanaLock.sol` or `AlanaFactory.sol`; only Low/Informational notes (event-after-external-call
-  ordering, timestamp comparisons, naming convention on OZ's own library code)
-- Local deploy to anvil (chain 31337): `AlanaFactory` deployed, `owner()` verified on-chain to
-  match the `ALANA_OWNER` env var, `deployments/31337.json` written
+  in `AlanaLock.sol` or `AlanaFactory.sol`, before or after the USDC changes; only Low/Informational
+  notes (event-after-external-call ordering, timestamp comparisons, a benign "zero-check" nit on
+  `paymentToken` where `address(0)` is an intentionally valid value, naming convention on OZ's own
+  library code)
+- Local deploy to anvil (chain 31337): `AlanaFactory` + a `MockERC20` USDC stand-in deployed,
+  `owner()` verified on-chain to match the `ALANA_OWNER` env var, `deployments/31337.json` written
 
 Note: `slither <foundry-project-dir>` currently fails against this Foundry 1.10.1 /
 crytic-compile combination (`Unknown file: foundry-pp/DeployHelper...`), a known

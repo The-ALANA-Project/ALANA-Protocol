@@ -6,12 +6,15 @@ import {AlanaFactory} from "../src/AlanaFactory.sol";
 import {AlanaLock} from "../src/AlanaLock.sol";
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {MaliciousPurchaseReentrant, MaliciousWithdrawReentrant} from "./mocks/MaliciousReceiver.sol";
+import {MockERC20} from "./mocks/MockERC20.sol";
 
 contract AlanaLockTest is Test {
     AlanaFactory internal factory;
     AlanaLock internal lock; // soulbound, 30-day duration, price 1 ether, cap 2
     AlanaLock internal transferableLock;
     AlanaLock internal lifetimeLock;
+    AlanaLock internal usdcLock; // soulbound, 30-day duration, price 10 USDC, cap 2
+    MockERC20 internal usdc;
 
     address internal factoryOwner = makeAddr("factoryOwner");
     address internal lockManager = makeAddr("lockManager");
@@ -21,25 +24,67 @@ contract AlanaLockTest is Test {
     uint256 internal constant PRICE = 1 ether;
     uint256 internal constant DURATION = 30 days;
     uint256 internal constant CAP = 2;
+    uint256 internal constant USDC_PRICE = 10e6;
 
     function setUp() public {
         factory = new AlanaFactory(factoryOwner);
         AlanaLock template = new AlanaLock();
-        vm.prank(factoryOwner);
+        usdc = new MockERC20("USD Coin", "USDC", 6, 0);
+
+        vm.startPrank(factoryOwner);
         factory.registerTemplate(address(template));
+        factory.setUsdcToken(address(usdc));
+        vm.stopPrank();
 
         lock = AlanaLock(
-            factory.createLock("ALANA Membership Pass", "ALANA", PRICE, DURATION, CAP, "ipfs://pass/", lockManager, false)
+            _createLock(
+                "ALANA Membership Pass", "ALANA", PRICE, DURATION, CAP, "ipfs://pass/", lockManager, false, false
+            )
         );
         transferableLock = AlanaLock(
-            factory.createLock("Transferable Pass", "TPASS", PRICE, DURATION, CAP, "ipfs://tpass/", lockManager, true)
+            _createLock(
+                "Transferable Pass", "TPASS", PRICE, DURATION, CAP, "ipfs://tpass/", lockManager, true, false
+            )
         );
         lifetimeLock = AlanaLock(
-            factory.createLock("Lifetime Pass", "LPASS", PRICE, 0, CAP, "ipfs://lpass/", lockManager, false)
+            _createLock("Lifetime Pass", "LPASS", PRICE, 0, CAP, "ipfs://lpass/", lockManager, false, false)
+        );
+        usdcLock = AlanaLock(
+            _createLock(
+                "USDC Pass", "UPASS", USDC_PRICE, DURATION, CAP, "ipfs://upass/", lockManager, false, true
+            )
         );
 
         vm.deal(alice, 100 ether);
         vm.deal(bob, 100 ether);
+        usdc.mint(alice, 1000e6);
+        usdc.mint(bob, 1000e6);
+    }
+
+    function _createLock(
+        string memory name,
+        string memory symbol,
+        uint256 keyPrice,
+        uint256 expirationDuration,
+        uint256 maxKeys,
+        string memory baseTokenURI,
+        address lockManager_,
+        bool transferable,
+        bool payInUsdc
+    ) internal returns (address) {
+        return factory.createLock(
+            AlanaFactory.CreateLockParams({
+                name: name,
+                symbol: symbol,
+                keyPrice: keyPrice,
+                expirationDuration: expirationDuration,
+                maxKeys: maxKeys,
+                baseTokenURI: baseTokenURI,
+                lockManager: lockManager_,
+                transferable: transferable,
+                payInUsdc: payInUsdc
+            })
+        );
     }
 
     // ---- Core purchase scenario ----
@@ -235,13 +280,59 @@ contract AlanaLockTest is Test {
     function test_InitializeRevertsOnZeroLockManager() public {
         AlanaLock freshClone = AlanaLock(Clones.clone(factory.currentTemplate()));
         vm.expectRevert(AlanaLock.ZeroAddress.selector);
-        freshClone.initialize(address(0), "x", "x", 1, 1, 1, "", false);
+        freshClone.initialize(address(0), "x", "x", 1, 1, 1, "", false, address(0));
     }
 
     function test_InitializeRevertsOnZeroMaxKeys() public {
         AlanaLock freshClone = AlanaLock(Clones.clone(factory.currentTemplate()));
         vm.expectRevert(AlanaLock.ZeroMaxKeys.selector);
-        freshClone.initialize(lockManager, "x", "x", 1, 1, 0, "", false);
+        freshClone.initialize(lockManager, "x", "x", 1, 1, 0, "", false, address(0));
+    }
+
+    // ---- USDC-denominated locks: creators may choose ETH or USDC at creation time ----
+
+    function test_UsdcPurchaseGrantsValidKeyAndPullsExactAllowance() public {
+        vm.startPrank(alice);
+        usdc.approve(address(usdcLock), USDC_PRICE);
+        usdcLock.purchase(alice, USDC_PRICE);
+        vm.stopPrank();
+
+        assertTrue(usdcLock.getHasValidKey(alice));
+        assertEq(usdc.balanceOf(address(usdcLock)), USDC_PRICE);
+        assertEq(usdc.allowance(alice, address(usdcLock)), 0);
+    }
+
+    function test_UsdcPurchaseRevertsWithoutSufficientAllowance() public {
+        vm.prank(alice);
+        vm.expectRevert(
+            abi.encodeWithSignature(
+                "ERC20InsufficientAllowance(address,uint256,uint256)", address(usdcLock), 0, USDC_PRICE
+            )
+        );
+        usdcLock.purchase(alice, USDC_PRICE);
+    }
+
+    function test_UsdcPurchaseRevertsIfNativeValueAlsoSent() public {
+        vm.startPrank(alice);
+        usdc.approve(address(usdcLock), USDC_PRICE);
+        vm.expectRevert(AlanaLock.UnexpectedNativePayment.selector);
+        usdcLock.purchase{value: 1}(alice, USDC_PRICE);
+        vm.stopPrank();
+    }
+
+    function test_UsdcWithdrawSendsTokenBalanceNotEth() public {
+        vm.startPrank(alice);
+        usdc.approve(address(usdcLock), USDC_PRICE);
+        usdcLock.purchase(alice, USDC_PRICE);
+        vm.stopPrank();
+
+        address payee = makeAddr("usdcPayee");
+        vm.prank(lockManager);
+        usdcLock.withdraw(payable(payee));
+
+        assertEq(usdc.balanceOf(payee), USDC_PRICE);
+        assertEq(usdc.balanceOf(address(usdcLock)), 0);
+        assertEq(payee.balance, 0);
     }
 
     function test_WithdrawSendsFullBalanceToRequestedAddress() public {

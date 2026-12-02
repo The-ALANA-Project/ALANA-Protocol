@@ -12,8 +12,13 @@
   --alana-destructive: #e01f5e;
   --alana-border: #262424;
   --alana-radius: 0.625rem;
+  /* Buttons, nav rows and dropdown options on the real site use a tighter 4px radius than
+     cards/surfaces (0.625rem) — pulled directly from the-alana-project.xyz's own markup
+     (`rounded-[4px]` on its header drawer's nav items and CTA button). */
+  --alana-control-radius: 4px;
   --alana-font-sans: "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --alana-font-mono: "Roboto Mono", "Courier New", monospace;
+  --alana-header-height: 80px;
 
   color-scheme: light;
 }
@@ -80,7 +85,6 @@ h3 {
 
 .alana-field input[type="text"],
 .alana-field input[type="number"],
-.alana-field select,
 .alana-field textarea {
   font-family: var(--alana-font-sans);
   font-size: 1rem;
@@ -89,6 +93,246 @@ h3 {
   border-radius: var(--alana-radius);
   background: var(--alana-paper);
   color: var(--alana-ink);
+}
+
+/*
+  Native <select>, explicitly restyled: full-width by default, visible border/background
+  regardless of OS/browser defaults, and a custom chevron (appearance:none removes the browser's
+  own arrow, which otherwise varies wildly in size/position across Chrome/Brave/Safari and was
+  rendering small enough to read as "not working" rather than as an unopened dropdown).
+*/
+/* ---- Custom dropdown (replaces native <select> — see src/components/Dropdown.tsx) ---- */
+
+.alana-dropdown {
+  position: relative;
+}
+
+.alana-dropdown-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  font-family: var(--alana-font-sans);
+  font-size: 1rem;
+  padding: 10px 12px;
+  border: 1px solid var(--alana-muted);
+  border-radius: var(--alana-control-radius);
+  background-color: var(--alana-paper);
+  color: var(--alana-ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.alana-dropdown-trigger:focus-visible,
+.alana-dropdown-trigger[aria-expanded="true"] {
+  outline: 2px solid var(--alana-accent);
+  outline-offset: 1px;
+  border-color: var(--alana-accent);
+}
+
+.alana-dropdown-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.alana-dropdown-chevron {
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.alana-dropdown-trigger[aria-expanded="true"] .alana-dropdown-chevron {
+  transform: rotate(180deg);
+}
+
+.alana-dropdown-panel {
+  position: absolute;
+  z-index: 70;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  background: #fff;
+  border: 1px solid var(--alana-ink);
+  border-radius: var(--alana-control-radius);
+  box-shadow: 0 10px 30px rgba(38, 36, 36, 0.15);
+  padding: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.alana-dropdown-option {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-family: var(--alana-font-sans);
+  font-size: 0.95rem;
+  padding: 10px 12px;
+  border-radius: var(--alana-control-radius);
+  border: none;
+  background: transparent;
+  color: var(--alana-ink);
+  cursor: pointer;
+}
+
+.alana-dropdown-option:hover:not(:disabled) {
+  background: var(--alana-ink);
+  color: var(--alana-accent);
+}
+
+.alana-dropdown-option[aria-selected="true"] {
+  background: var(--alana-accent);
+  color: var(--alana-accent-foreground);
+  font-weight: 500;
+}
+
+.alana-dropdown-option:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ---- Header + slide-out nav drawer (matches the-alana-project.xyz's own header/menu) ---- */
+
+.alana-header {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  width: 100%;
+  border-bottom: 1px solid var(--alana-ink);
+  background: rgba(243, 243, 243, 0.95);
+  backdrop-filter: blur(8px);
+}
+
+.alana-header-inner {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 0 20px;
+}
+
+.alana-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: var(--alana-header-height);
+}
+
+.alana-logo-button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.alana-logo-button:hover {
+  opacity: 0.8;
+}
+
+.alana-logo-button img {
+  height: 24px;
+  width: auto;
+}
+
+.alana-icon-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--alana-ink);
+  border-radius: var(--alana-control-radius);
+  background: transparent;
+  color: var(--alana-ink);
+  cursor: pointer;
+}
+
+.alana-icon-button:hover {
+  color: var(--alana-accent);
+  background: var(--alana-ink);
+}
+
+.alana-drawer-overlay {
+  position: fixed;
+  inset: 0;
+  top: var(--alana-header-height);
+  background: rgba(38, 36, 36, 0.3);
+  z-index: 50;
+}
+
+.alana-drawer {
+  position: fixed;
+  top: var(--alana-header-height);
+  right: 0;
+  height: calc(100vh - var(--alana-header-height));
+  width: 288px;
+  max-width: 90vw;
+  background: var(--alana-paper);
+  border-left: 1px solid var(--alana-ink);
+  box-shadow: -10px 0 30px rgba(38, 36, 36, 0.15);
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.alana-drawer-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 24px;
+}
+
+.alana-drawer-nav-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-family: var(--alana-font-sans);
+  font-size: 1rem;
+  padding: 12px 16px;
+  border-radius: var(--alana-control-radius);
+  border: none;
+  background: transparent;
+  color: var(--alana-ink);
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.alana-drawer-nav-item:hover {
+  background: var(--alana-ink);
+  color: var(--alana-accent);
+}
+
+.alana-drawer-nav-item.active {
+  background: var(--alana-accent);
+  color: var(--alana-accent-foreground);
+  font-weight: 500;
+}
+
+.alana-drawer-divider {
+  height: 1px;
+  background: var(--alana-ink);
+  margin: 0 24px 20px;
+}
+
+.alana-drawer-section {
+  padding: 0 24px 24px;
+}
+
+.alana-drawer-socials {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 24px;
+}
+
+.alana-drawer-socials a {
+  color: var(--alana-ink);
+}
+
+.alana-drawer-socials a:hover {
+  color: var(--alana-accent);
 }
 
 .alana-field input:focus,
@@ -111,7 +355,7 @@ h3 {
   font-weight: 500;
   font-size: 1rem;
   padding: 12px 20px;
-  border-radius: var(--alana-radius);
+  border-radius: var(--alana-control-radius);
   border: 1px solid var(--alana-ink);
   background: var(--alana-accent);
   color: var(--alana-accent-foreground);

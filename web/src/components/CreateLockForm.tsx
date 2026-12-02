@@ -1,12 +1,20 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { parseEther, decodeEventLog, isAddress, type Address } from 'viem'
-import { useAccount, useChainId, usePublicClient, useWriteContract } from 'wagmi'
-import { getDeployment } from '../lib/deployments'
+import { parseEther, parseUnits, decodeEventLog, isAddress, zeroAddress, type Address } from 'viem'
+import { useAccount, useChainId, usePublicClient, useSwitchChain, useWriteContract } from 'wagmi'
+import { getDeployment, supportedChainIds } from '../lib/deployments'
+import { NETWORK_CATALOG } from '../lib/networks'
 import { ALANA_FACTORY_ABI } from '../lib/contracts'
+import { useEthUsdPrice } from '../lib/useEthUsdPrice'
 import { saveLocalLockMeta } from '../lib/localLocks'
+import { ChainSelector } from './ChainSelector'
+import { Dropdown } from './Dropdown'
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024 // 2MB, local-only storage guard
+const DEFAULT_CHAIN_ID = supportedChainIds[0] ?? NETWORK_CATALOG[0].chain.id
+const USDC_DECIMALS = 6 // true everywhere USDC is actually deployed
+
+type Currency = 'ETH' | 'USDC'
 
 type Status =
   | { kind: 'idle' }
@@ -15,19 +23,25 @@ type Status =
   | { kind: 'error'; message: string }
 
 export function CreateLockForm() {
-  const chainId = useChainId()
-  const { address: account } = useAccount()
-  const publicClient = usePublicClient()
+  const connectedChainId = useChainId()
+  const { address: account, isConnected } = useAccount()
+  const { switchChain } = useSwitchChain()
+  const [targetChainId, setTargetChainId] = useState<number>(DEFAULT_CHAIN_ID)
+  const publicClient = usePublicClient({ chainId: targetChainId })
   const { writeContractAsync } = useWriteContract()
   const navigate = useNavigate()
+  const ethUsdPrice = useEthUsdPrice()
 
-  const deployment = getDeployment(chainId)
+  const deployment = getDeployment(targetChainId)
+  const wrongNetwork = isConnected && connectedChainId !== targetChainId
+  const usdcAvailable = Boolean(deployment && deployment.usdc !== zeroAddress)
 
   const [name, setName] = useState('')
   const [symbol, setSymbol] = useState('')
   const [description, setDescription] = useState('')
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null)
-  const [priceEth, setPriceEth] = useState('0')
+  const [currency, setCurrency] = useState<Currency>('ETH')
+  const [price, setPrice] = useState('0')
   const [isLifetime, setIsLifetime] = useState(false)
   const [durationValue, setDurationValue] = useState('30')
   const [durationUnit, setDurationUnit] = useState<'minutes' | 'hours' | 'days'>('days')
@@ -37,6 +51,7 @@ export function CreateLockForm() {
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
 
   const effectiveLockManager = lockManager || account || ''
+  const priceAsUsd = currency === 'ETH' && ethUsdPrice ? Number(price || '0') * ethUsdPrice : null
 
   function handleImageChange(file: File | null) {
     if (!file) {
@@ -58,6 +73,10 @@ export function CreateLockForm() {
       setStatus({ kind: 'error', message: 'No AlanaFactory deployment found for this network.' })
       return
     }
+    if (wrongNetwork) {
+      setStatus({ kind: 'error', message: `Switch your wallet to chain ${targetChainId} before creating a membership.` })
+      return
+    }
     if (!isAddress(effectiveLockManager)) {
       setStatus({ kind: 'error', message: 'Lock manager must be a valid address — connect a wallet or enter one.' })
       return
@@ -68,11 +87,11 @@ export function CreateLockForm() {
       return
     }
 
-    let priceWei: bigint
+    let keyPrice: bigint
     try {
-      priceWei = parseEther(priceEth || '0')
+      keyPrice = currency === 'ETH' ? parseEther(price || '0') : parseUnits(price || '0', USDC_DECIMALS)
     } catch {
-      setStatus({ kind: 'error', message: 'Price must be a valid ETH amount, e.g. 0.01' })
+      setStatus({ kind: 'error', message: `Price must be a valid ${currency} amount, e.g. ${currency === 'ETH' ? '0.01' : '10'}` })
       return
     }
 
@@ -88,15 +107,19 @@ export function CreateLockForm() {
         abi: ALANA_FACTORY_ABI,
         functionName: 'createLock',
         args: [
-          name,
-          symbol,
-          priceWei,
-          expirationDuration,
-          BigInt(maxKeysNum),
-          '', // baseTokenURI — this prototype keeps cover image/description local, not on-chain
-          effectiveLockManager as Address,
-          transferable,
+          {
+            name,
+            symbol,
+            keyPrice,
+            expirationDuration,
+            maxKeys: BigInt(maxKeysNum),
+            baseTokenURI: '', // this prototype keeps cover image/description local, not on-chain
+            lockManager: effectiveLockManager as Address,
+            transferable,
+            payInUsdc: currency === 'USDC',
+          },
         ],
+        chainId: targetChainId,
       })
       setStatus({ kind: 'pending', hash })
 
@@ -119,14 +142,14 @@ export function CreateLockForm() {
       const lockAddress = (createdLog.args as unknown as { lock: Address }).lock
 
       saveLocalLockMeta({
-        chainId,
+        chainId: targetChainId,
         address: lockAddress,
         description,
         imageDataUrl,
         createdAt: Date.now(),
       })
 
-      navigate(`/lock/${chainId}/${lockAddress}`)
+      navigate(`/lock/${targetChainId}/${lockAddress}`)
     } catch (err) {
       setStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Transaction failed.' })
     }
@@ -134,6 +157,8 @@ export function CreateLockForm() {
 
   return (
     <form className="alana-card" onSubmit={handleSubmit}>
+      <ChainSelector value={targetChainId} onChange={setTargetChainId} />
+
       <div className="alana-field">
         <label htmlFor="name">Membership name</label>
         <input id="name" type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="ALANA Membership Pass" />
@@ -155,8 +180,40 @@ export function CreateLockForm() {
       </div>
 
       <div className="alana-field">
-        <label htmlFor="price">Price (ETH)</label>
-        <input id="price" type="number" min="0" step="any" value={priceEth} onChange={(e) => setPriceEth(e.target.value)} />
+        <label htmlFor="price">Price</label>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input
+            id="price"
+            type="number"
+            min="0"
+            step="any"
+            style={{ flex: 1 }}
+            value={price}
+            onChange={(e) => setPrice(e.target.value)}
+          />
+          <Dropdown
+            value={currency}
+            onChange={(v) => setCurrency(v as Currency)}
+            style={{ flex: '0 0 130px' }}
+            options={[
+              { value: 'ETH', label: 'ETH' },
+              { value: 'USDC', label: usdcAvailable ? 'USDC' : 'USDC (not set up)', disabled: !usdcAvailable },
+            ]}
+          />
+        </div>
+        {currency === 'ETH' && (
+          <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+            {ethUsdPrice
+              ? `~$${priceAsUsd?.toFixed(2)} at the current rate ($${ethUsdPrice.toLocaleString()}/ETH, updates every 2 min)`
+              : 'Loading live ETH price…'}
+            {' — buyers always pay the fixed ETH amount above, not a live-converted price.'}
+          </p>
+        )}
+        {currency === 'USDC' && (
+          <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+            Stable — buyers pay exactly this USDC amount regardless of ETH's price.
+          </p>
+        )}
       </div>
 
       <div className="alana-checkbox-row">
@@ -176,11 +233,16 @@ export function CreateLockForm() {
               value={durationValue}
               onChange={(e) => setDurationValue(e.target.value)}
             />
-            <select value={durationUnit} onChange={(e) => setDurationUnit(e.target.value as typeof durationUnit)}>
-              <option value="minutes">minutes</option>
-              <option value="hours">hours</option>
-              <option value="days">days</option>
-            </select>
+            <Dropdown
+              value={durationUnit}
+              onChange={(v) => setDurationUnit(v as typeof durationUnit)}
+              style={{ flex: '0 0 130px' }}
+              options={[
+                { value: 'minutes', label: 'minutes' },
+                { value: 'hours', label: 'hours' },
+                { value: 'days', label: 'days' },
+              ]}
+            />
           </div>
         </div>
       )}
@@ -206,12 +268,35 @@ export function CreateLockForm() {
         />
       </div>
 
-      <button className="alana-button" type="submit" disabled={status.kind === 'awaiting-signature' || status.kind === 'pending'}>
-        {status.kind === 'awaiting-signature'
-          ? 'Confirm in wallet…'
-          : status.kind === 'pending'
-            ? 'Creating…'
-            : 'Create membership'}
+      {wrongNetwork && (
+        <div
+          className="alana-status alana-status-info"
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+        >
+          <span>Wrong network — memberships are created on chain {targetChainId}.</span>
+          <button
+            type="button"
+            className="alana-button alana-button-secondary"
+            style={{ width: 'auto' }}
+            onClick={() => switchChain({ chainId: targetChainId })}
+          >
+            Switch
+          </button>
+        </div>
+      )}
+
+      <button
+        className="alana-button"
+        type="submit"
+        disabled={wrongNetwork || !isConnected || status.kind === 'awaiting-signature' || status.kind === 'pending'}
+      >
+        {!isConnected
+          ? 'Connect wallet to create'
+          : status.kind === 'awaiting-signature'
+            ? 'Confirm in wallet…'
+            : status.kind === 'pending'
+              ? 'Creating…'
+              : 'Create membership'}
       </button>
 
       {status.kind === 'error' && <div className="alana-status alana-status-error">{status.message}</div>}

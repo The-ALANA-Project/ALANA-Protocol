@@ -4,6 +4,7 @@ pragma solidity 0.8.26;
 import {Test} from "forge-std/Test.sol";
 import {AlanaFactory} from "../src/AlanaFactory.sol";
 import {AlanaLock} from "../src/AlanaLock.sol";
+import {MockERC20} from "./mocks/MockERC20.sol";
 
 contract AlanaFactoryTest is Test {
     AlanaFactory internal factory;
@@ -16,6 +17,32 @@ contract AlanaFactoryTest is Test {
     function setUp() public {
         factory = new AlanaFactory(owner);
         template = new AlanaLock();
+    }
+
+    function _createLock(
+        string memory name,
+        string memory symbol,
+        uint256 keyPrice,
+        uint256 expirationDuration,
+        uint256 maxKeys,
+        string memory baseTokenURI,
+        address lockManager_,
+        bool transferable,
+        bool payInUsdc
+    ) internal returns (address) {
+        return factory.createLock(
+            AlanaFactory.CreateLockParams({
+                name: name,
+                symbol: symbol,
+                keyPrice: keyPrice,
+                expirationDuration: expirationDuration,
+                maxKeys: maxKeys,
+                baseTokenURI: baseTokenURI,
+                lockManager: lockManager_,
+                transferable: transferable,
+                payInUsdc: payInUsdc
+            })
+        );
     }
 
     function test_OwnerIsSetAtDeployment() public view {
@@ -40,7 +67,7 @@ contract AlanaFactoryTest is Test {
 
     function test_CreateLockRevertsWithoutTemplate() public {
         vm.expectRevert(AlanaFactory.NoTemplateRegistered.selector);
-        factory.createLock("Pass", "PASS", 1 ether, 30 days, 100, "ipfs://pass/", lockManager, false);
+        _createLock("Pass", "PASS", 1 ether, 30 days, 100, "ipfs://pass/", lockManager, false, false);
     }
 
     function test_AnyoneCanCreateALock() public {
@@ -48,7 +75,7 @@ contract AlanaFactoryTest is Test {
         factory.registerTemplate(address(template));
 
         vm.prank(stranger);
-        address lock = factory.createLock("Pass", "PASS", 1 ether, 30 days, 100, "ipfs://pass/", lockManager, false);
+        address lock = _createLock("Pass", "PASS", 1 ether, 30 days, 100, "ipfs://pass/", lockManager, false, false);
 
         assertTrue(lock != address(0));
         assertEq(factory.implementationOf(lock), address(template));
@@ -63,8 +90,8 @@ contract AlanaFactoryTest is Test {
         factory.registerTemplate(address(template));
         vm.stopPrank();
 
-        address lockA = factory.createLock("A", "A", 1 ether, 30 days, 10, "ipfs://a/", lockManager, false);
-        address lockB = factory.createLock("B", "B", 2 ether, 60 days, 20, "ipfs://b/", lockManager, false);
+        address lockA = _createLock("A", "A", 1 ether, 30 days, 10, "ipfs://a/", lockManager, false, false);
+        address lockB = _createLock("B", "B", 2 ether, 60 days, 20, "ipfs://b/", lockManager, false, false);
 
         assertTrue(lockA != lockB);
         assertEq(AlanaLock(lockA).keyPrice(), 1 ether);
@@ -86,6 +113,49 @@ contract AlanaFactoryTest is Test {
         factory.acceptOwnership();
 
         assertEq(factory.owner(), safe);
+    }
+
+    function test_OnlyOwnerCanSetUsdcToken() public {
+        MockERC20 usdc = new MockERC20("USD Coin", "USDC", 6, 0);
+
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSignature("OwnableUnauthorizedAccount(address)", stranger));
+        factory.setUsdcToken(address(usdc));
+
+        vm.prank(owner);
+        factory.setUsdcToken(address(usdc));
+        assertEq(factory.usdcToken(), address(usdc));
+    }
+
+    function test_SetUsdcTokenRevertsOnZeroAddress() public {
+        vm.prank(owner);
+        vm.expectRevert(AlanaFactory.ZeroAddress.selector);
+        factory.setUsdcToken(address(0));
+    }
+
+    function test_CreateLockRevertsWhenUsdcRequestedButNotConfigured() public {
+        vm.prank(owner);
+        factory.registerTemplate(address(template));
+
+        vm.expectRevert(AlanaFactory.UsdcNotConfigured.selector);
+        _createLock("Pass", "PASS", 10e6, 30 days, 100, "ipfs://pass/", lockManager, false, true);
+    }
+
+    function test_CreateLockWithUsdcCapturesFactorysCurrentUsdcToken() public {
+        MockERC20 usdc = new MockERC20("USD Coin", "USDC", 6, 0);
+        vm.startPrank(owner);
+        factory.registerTemplate(address(template));
+        factory.setUsdcToken(address(usdc));
+        vm.stopPrank();
+
+        address lock = _createLock("Pass", "PASS", 10e6, 30 days, 100, "ipfs://pass/", lockManager, false, true);
+        assertEq(AlanaLock(lock).paymentToken(), address(usdc));
+
+        // Changing the registered USDC token afterwards must not affect the already-created lock.
+        MockERC20 otherUsdc = new MockERC20("Other USD Coin", "USDC2", 6, 0);
+        vm.prank(owner);
+        factory.setUsdcToken(address(otherUsdc));
+        assertEq(AlanaLock(lock).paymentToken(), address(usdc));
     }
 
     /// @dev Structural guard for design decision: the factory must never expose any fee lever.
