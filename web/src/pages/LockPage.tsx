@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { formatEther, formatUnits, zeroAddress, type Address } from 'viem'
+import { formatEther, formatUnits, isAddress, zeroAddress, type Address } from 'viem'
 import { useQuery } from '@tanstack/react-query'
 import {
   useAccount,
@@ -23,11 +23,18 @@ type Status =
   | { kind: 'success' }
   | { kind: 'error'; message: string }
 
-type PublishStatus =
+type UploadStatus =
   | { kind: 'idle' }
   | { kind: 'signing' }
-  | { kind: 'publishing' }
-  | { kind: 'success' }
+  | { kind: 'uploading' }
+  | { kind: 'error'; message: string }
+
+type PublishStatus = { kind: 'idle' } | { kind: 'signing' } | { kind: 'publishing' } | { kind: 'success' } | { kind: 'error'; message: string }
+
+type ManagerStatus =
+  | { kind: 'idle' }
+  | { kind: 'awaiting-signature' }
+  | { kind: 'pending'; hash: `0x${string}` }
   | { kind: 'error'; message: string }
 
 export function LockPage() {
@@ -55,7 +62,13 @@ export function LockPage() {
   const { data: totalSupplyRaw, refetch: refetchTotalSupply } = useReadContract({ ...base, functionName: 'totalSupply' })
   const { data: transferableRaw } = useReadContract({ ...base, functionName: 'transferable' })
   const { data: paymentTokenRaw } = useReadContract({ ...base, functionName: 'paymentToken' })
-  const { data: lockManagerRaw } = useReadContract({ ...base, functionName: 'lockManager' })
+  const { data: isManagerRaw, refetch: refetchIsManager } = useReadContract({
+    ...base,
+    functionName: 'isLockManager',
+    args: [account as Address],
+    query: { enabled: Boolean(account) },
+  })
+  const { data: managersRaw, refetch: refetchManagers } = useReadContract({ ...base, functionName: 'getLockManagers' })
 
   const accountEnabled = { query: { enabled: Boolean(account) } }
   const { data: hasValidKeyRaw, refetch: refetchHasValidKey } = useReadContract({
@@ -87,8 +100,8 @@ export function LockPage() {
   const expirationTimestamp = expirationTimestampRaw as bigint | undefined
   const tokenId = tokenIdRaw as bigint | undefined
   const paymentToken = paymentTokenRaw as Address | undefined
-  const lockManager = lockManagerRaw as Address | undefined
-  const isManager = Boolean(account && lockManager && account.toLowerCase() === lockManager.toLowerCase())
+  const isManager = Boolean(isManagerRaw)
+  const managers = (managersRaw as Address[] | undefined) ?? []
 
   const {
     data: published,
@@ -193,8 +206,10 @@ export function LockPage() {
 
   const [publishDescription, setPublishDescription] = useState('')
   const [publishImageUrl, setPublishImageUrl] = useState('')
-  const [uploadFile, setUploadFile] = useState<File | null>(null)
+  const [uploadStatus, setUploadStatus] = useState<UploadStatus>({ kind: 'idle' })
   const [publishStatus, setPublishStatus] = useState<PublishStatus>({ kind: 'idle' })
+  const [newManagerAddress, setNewManagerAddress] = useState('')
+  const [managerStatus, setManagerStatus] = useState<ManagerStatus>({ kind: 'idle' })
 
   useEffect(() => {
     setPublishDescription(published?.description ?? localMeta?.description ?? '')
@@ -203,22 +218,24 @@ export function LockPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [published, localMeta?.description])
 
+  async function handleUploadImage(file: File) {
+    try {
+      setUploadStatus({ kind: 'signing' })
+      const timestamp = Date.now()
+      const message = buildPublishMessage(routeChainId, lockAddress, timestamp)
+      const signature = await signMessageAsync({ message })
+      setUploadStatus({ kind: 'uploading' })
+      const imageUrl = await uploadLockImage(routeChainId, lockAddress, file, timestamp, signature)
+      setPublishImageUrl(imageUrl)
+      setUploadStatus({ kind: 'idle' })
+    } catch (err) {
+      setUploadStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Upload failed.' })
+    }
+  }
+
   async function handlePublish() {
     if (!account) return
     try {
-      let imageUrl = publishImageUrl
-
-      if (uploadFile) {
-        setPublishStatus({ kind: 'signing' })
-        const uploadTimestamp = Date.now()
-        const uploadMessage = buildPublishMessage(routeChainId, lockAddress, uploadTimestamp)
-        const uploadSignature = await signMessageAsync({ message: uploadMessage })
-        setPublishStatus({ kind: 'publishing' })
-        imageUrl = await uploadLockImage(routeChainId, lockAddress, uploadFile, uploadTimestamp, uploadSignature)
-        setPublishImageUrl(imageUrl)
-        setUploadFile(null)
-      }
-
       setPublishStatus({ kind: 'signing' })
       const timestamp = Date.now()
       const message = buildPublishMessage(routeChainId, lockAddress, timestamp)
@@ -226,7 +243,7 @@ export function LockPage() {
       setPublishStatus({ kind: 'publishing' })
       await publishPage(routeChainId, lockAddress, {
         description: publishDescription,
-        imageUrl,
+        imageUrl: publishImageUrl,
         timestamp,
         signature,
       })
@@ -237,11 +254,52 @@ export function LockPage() {
     }
   }
 
+  async function handleAddManager() {
+    if (!isAddress(newManagerAddress) || !publicClient) return
+    try {
+      setManagerStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: ALANA_LOCK_ABI,
+        functionName: 'addLockManager',
+        args: [newManagerAddress],
+        chainId: routeChainId,
+      })
+      setManagerStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchManagers()
+      setNewManagerAddress('')
+      setManagerStatus({ kind: 'idle' })
+    } catch (err) {
+      setManagerStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Failed to add manager.' })
+    }
+  }
+
+  async function handleRemoveManager(manager: Address) {
+    if (!publicClient) return
+    try {
+      setManagerStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: ALANA_LOCK_ABI,
+        functionName: 'removeLockManager',
+        args: [manager],
+        chainId: routeChainId,
+      })
+      setManagerStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await Promise.all([refetchManagers(), refetchIsManager()])
+      setManagerStatus({ kind: 'idle' })
+    } catch (err) {
+      setManagerStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Failed to remove manager.' })
+    }
+  }
+
   return (
     <div className="alana-shell">
       {displayImage && <img className="alana-lock-image" src={displayImage} alt="" />}
 
-      <p className="alana-eyebrow">ALANA Protocol membership</p>
+      <p className="alana-eyebrow">Membership</p>
       <h2 style={{ marginBottom: 6 }}>{title}</h2>
       {displayDescription && <p style={{ opacity: 0.75, marginTop: 0 }}>{displayDescription}</p>}
       {!displayDescription && (
@@ -318,6 +376,9 @@ export function LockPage() {
           <p className="alana-eyebrow" style={{ marginBottom: 10 }}>
             Public page (visible to anyone, not just you)
           </p>
+
+          {publishImageUrl && <img className="alana-lock-image" src={publishImageUrl} alt="" />}
+
           <div className="alana-field">
             <label htmlFor="publishDescription">Description</label>
             <textarea
@@ -327,28 +388,35 @@ export function LockPage() {
               onChange={(e) => setPublishDescription(e.target.value)}
             />
           </div>
+
           <div className="alana-field">
-            <label htmlFor="uploadFile">Cover image — upload (stored via Pinata/IPFS) or paste your own link below</label>
+            <label htmlFor="uploadFile">Upload a cover image (stored via Pinata/IPFS)</label>
             <input
               id="uploadFile"
               type="file"
               accept="image/*"
-              onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+              disabled={uploadStatus.kind === 'signing' || uploadStatus.kind === 'uploading'}
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                if (file) handleUploadImage(file)
+              }}
             />
+            {uploadStatus.kind === 'signing' && <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>Confirm signature in wallet…</p>}
+            {uploadStatus.kind === 'uploading' && <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>Uploading…</p>}
+            {uploadStatus.kind === 'error' && <div className="alana-status alana-status-error">{uploadStatus.message}</div>}
           </div>
+
           <div className="alana-field">
-            <label htmlFor="publishImageUrl">Cover image URL</label>
+            <label htmlFor="publishImageUrl">Cover image URL (auto-filled after upload, or paste your own)</label>
             <input
               id="publishImageUrl"
               type="text"
               placeholder="https://…"
               value={publishImageUrl}
-              onChange={(e) => {
-                setPublishImageUrl(e.target.value)
-                setUploadFile(null)
-              }}
+              onChange={(e) => setPublishImageUrl(e.target.value)}
             />
           </div>
+
           <button
             type="button"
             className="alana-button"
@@ -359,7 +427,7 @@ export function LockPage() {
               ? 'Confirm signature in wallet…'
               : publishStatus.kind === 'publishing'
                 ? 'Publishing…'
-                : 'Publish page'}
+                : 'Publish Page'}
           </button>
           {publishStatus.kind === 'error' && <div className="alana-status alana-status-error">{publishStatus.message}</div>}
           {publishStatus.kind === 'success' && (
@@ -368,6 +436,51 @@ export function LockPage() {
           <p style={{ fontSize: '0.8rem', opacity: 0.6, marginTop: 10 }}>
             Publishing only requires a free signature (proving you're this lock's manager), never a transaction.
           </p>
+        </div>
+      )}
+
+      {isManager && (
+        <div className="alana-card" style={{ marginTop: 20 }}>
+          <p className="alana-eyebrow" style={{ marginBottom: 10 }}>
+            Lock managers
+          </p>
+          {managers.map((manager) => (
+            <div key={manager} className="alana-wallet-box" style={{ marginBottom: 8, justifyContent: 'space-between' }}>
+              <span style={{ fontSize: '0.85rem' }}>{manager}</span>
+              <button
+                type="button"
+                className="alana-link-button"
+                style={{ marginBottom: 0 }}
+                disabled={managers.length === 1 || managerStatus.kind === 'awaiting-signature' || managerStatus.kind === 'pending'}
+                onClick={() => handleRemoveManager(manager)}
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+          <div className="alana-field" style={{ marginTop: 14 }}>
+            <label htmlFor="newManager">Add another manager</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="newManager"
+                type="text"
+                placeholder="0x…"
+                style={{ flex: 1 }}
+                value={newManagerAddress}
+                onChange={(e) => setNewManagerAddress(e.target.value)}
+              />
+              <button
+                type="button"
+                className="alana-button alana-button-secondary"
+                style={{ width: 'auto' }}
+                disabled={!isAddress(newManagerAddress) || managerStatus.kind === 'awaiting-signature' || managerStatus.kind === 'pending'}
+                onClick={handleAddManager}
+              >
+                {managerStatus.kind === 'awaiting-signature' ? 'Confirm…' : managerStatus.kind === 'pending' ? 'Adding…' : 'Add'}
+              </button>
+            </div>
+          </div>
+          {managerStatus.kind === 'error' && <div className="alana-status alana-status-error">{managerStatus.message}</div>}
         </div>
       )}
     </div>

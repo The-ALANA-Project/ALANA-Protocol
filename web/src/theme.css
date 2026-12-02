@@ -102,6 +102,17 @@ h3 {
   font-weight: 500;
 }
 
+/* Section heading that isn't attached to a single input (e.g. "Cover image" above an upload +
+   paste-link pair) — same typeface/weight as a regular field label, not the mono eyebrow style,
+   so it doesn't look visually different from a field label like "Network" right next to it. */
+.alana-section-label {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--alana-ink);
+  margin: 0 0 10px;
+}
+
 .alana-field input[type="text"],
 .alana-field input[type="number"],
 .alana-field textarea {
@@ -109,7 +120,7 @@ h3 {
   font-size: 1rem;
   padding: 10px 12px;
   border: 1px solid var(--alana-muted);
-  border-radius: var(--alana-radius);
+  border-radius: var(--alana-control-radius);
   background: var(--alana-paper);
   color: var(--alana-ink);
 }
@@ -499,6 +510,31 @@ h3 {
   text-decoration: underline;
   text-decoration-color: var(--alana-accent);
   text-underline-offset: 3px;
+}
+
+.alana-link-button {
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: var(--alana-font-sans);
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--alana-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--alana-accent);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  margin-bottom: 18px;
+}
+
+.alana-link-button:hover:not(:disabled) {
+  color: var(--alana-accent-foreground);
+  text-decoration-color: var(--alana-ink);
+}
+
+.alana-link-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .alana-lock-image {

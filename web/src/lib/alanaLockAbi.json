@@ -19,6 +19,19 @@
   },
   {
     "type": "function",
+    "name": "addLockManager",
+    "inputs": [
+      {
+        "name": "newManager",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "approve",
     "inputs": [
       {
@@ -107,6 +120,19 @@
   },
   {
     "type": "function",
+    "name": "getLockManagers",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address[]",
+        "internalType": "address[]"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "grantKeys",
     "inputs": [
       {
@@ -128,49 +154,56 @@
     "name": "initialize",
     "inputs": [
       {
-        "name": "_lockManager",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "_name",
-        "type": "string",
-        "internalType": "string"
-      },
-      {
-        "name": "_symbol",
-        "type": "string",
-        "internalType": "string"
-      },
-      {
-        "name": "_keyPrice",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "_expirationDuration",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "_maxKeys",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "baseURI_",
-        "type": "string",
-        "internalType": "string"
-      },
-      {
-        "name": "_transferable",
-        "type": "bool",
-        "internalType": "bool"
-      },
-      {
-        "name": "_paymentToken",
-        "type": "address",
-        "internalType": "address"
+        "name": "params",
+        "type": "tuple",
+        "internalType": "struct AlanaLock.InitParams",
+        "components": [
+          {
+            "name": "managers",
+            "type": "address[]",
+            "internalType": "address[]"
+          },
+          {
+            "name": "name",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "symbol",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "keyPrice",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "expirationDuration",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "maxKeys",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "baseTokenURI",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "transferable",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "paymentToken",
+            "type": "address",
+            "internalType": "address"
+          }
+        ]
       }
     ],
     "outputs": [],
@@ -187,6 +220,25 @@
       },
       {
         "name": "operator",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "isLockManager",
+    "inputs": [
+      {
+        "name": "",
         "type": "address",
         "internalType": "address"
       }
@@ -272,8 +324,14 @@
   },
   {
     "type": "function",
-    "name": "lockManager",
-    "inputs": [],
+    "name": "lockManagers",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
     "outputs": [
       {
         "name": "",
@@ -358,6 +416,19 @@
     ],
     "outputs": [],
     "stateMutability": "payable"
+  },
+  {
+    "type": "function",
+    "name": "removeLockManager",
+    "inputs": [
+      {
+        "name": "manager",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -523,19 +594,6 @@
         "name": "tokenId",
         "type": "uint256",
         "internalType": "uint256"
-      }
-    ],
-    "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "transferLockManager",
-    "inputs": [
-      {
-        "name": "newManager",
-        "type": "address",
-        "internalType": "address"
       }
     ],
     "outputs": [],
@@ -733,16 +791,23 @@
   },
   {
     "type": "event",
-    "name": "LockManagerTransferred",
+    "name": "LockManagerAdded",
     "inputs": [
       {
-        "name": "oldManager",
+        "name": "manager",
         "type": "address",
         "indexed": true,
         "internalType": "address"
-      },
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "LockManagerRemoved",
+    "inputs": [
       {
-        "name": "newManager",
+        "name": "manager",
         "type": "address",
         "indexed": true,
         "internalType": "address"
@@ -807,7 +872,17 @@
   },
   {
     "type": "error",
+    "name": "AlreadyManager",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "ArrayLengthMismatch",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "CannotRemoveLastManager",
     "inputs": []
   },
   {
@@ -942,6 +1017,16 @@
   {
     "type": "error",
     "name": "LockSoldOut",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NoManagers",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NotAManager",
     "inputs": []
   },
   {

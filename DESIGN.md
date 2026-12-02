@@ -88,6 +88,13 @@ every lock:
   The frontend also shows a live, informational ETH/USD reference price (public CoinGecko API,
   refreshed every 2 minutes) when a creator is pricing in ETH — this is display-only and never
   affects what's actually stored on-chain or what a buyer pays.
+- **Multiple lock managers** (added 2026-12-02) — a lock can have more than one manager, not just
+  one. `isLockManager(address)` replaces the old single `lockManager` getter; `lockManagers`
+  (array) + `getLockManagers()` let the UI enumerate them. Any manager can call `addLockManager`
+  or `removeLockManager`, but `removeLockManager` reverts on the last remaining manager
+  (`CannotRemoveLastManager`) — a lock can never end up with zero managers and permanently
+  unreachable funds/`grantKeys`. `createLock` takes `managers: address[]` (at least one required)
+  instead of a single address.
 
 ## Simplifications vs. full Unlock semantics (documented, not hidden)
 

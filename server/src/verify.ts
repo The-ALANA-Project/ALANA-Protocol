@@ -1,15 +1,15 @@
-import { createPublicClient, http, verifyMessage, type Address } from 'viem'
+import { createPublicClient, http, recoverMessageAddress, type Address } from 'viem'
 import { foundry } from 'viem/chains'
 
 const MAX_MESSAGE_AGE_MS = 5 * 60 * 1000 // 5 minutes — bounds signature replay, not a real nonce store
 
-const LOCK_MANAGER_ABI = [
+const IS_LOCK_MANAGER_ABI = [
   {
     type: 'function',
-    name: 'lockManager',
+    name: 'isLockManager',
     stateMutability: 'view',
-    inputs: [],
-    outputs: [{ name: '', type: 'address' }],
+    inputs: [{ name: '', type: 'address' }],
+    outputs: [{ name: '', type: 'bool' }],
   },
 ] as const
 
@@ -50,6 +50,13 @@ export async function verifyPublishRequest({
 
   const message = buildPublishMessage(chainId, lockAddress, timestamp)
 
+  let signer: Address
+  try {
+    signer = await recoverMessageAddress({ message, signature })
+  } catch {
+    return { ok: false, reason: 'Could not recover a signer from this signature.' }
+  }
+
   let client
   try {
     client = createPublicClient({ transport: http(rpcUrlFor(chainId)) })
@@ -57,20 +64,20 @@ export async function verifyPublishRequest({
     return { ok: false, reason: err instanceof Error ? err.message : 'No RPC configured for this chain' }
   }
 
-  let lockManager: Address
+  let signerIsManager: boolean
   try {
-    lockManager = await client.readContract({
+    signerIsManager = await client.readContract({
       address: lockAddress,
-      abi: LOCK_MANAGER_ABI,
-      functionName: 'lockManager',
+      abi: IS_LOCK_MANAGER_ABI,
+      functionName: 'isLockManager',
+      args: [signer],
     })
   } catch {
-    return { ok: false, reason: 'Could not read lockManager() from the chain for this address' }
+    return { ok: false, reason: 'Could not read isLockManager(...) from the chain for this address' }
   }
 
-  const isValid = await verifyMessage({ address: lockManager, message, signature }).catch(() => false)
-  if (!isValid) {
-    return { ok: false, reason: 'Signature does not match this lock\'s current lock manager' }
+  if (!signerIsManager) {
+    return { ok: false, reason: "Signature does not match one of this lock's current managers" }
   }
 
   return { ok: true }

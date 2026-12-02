@@ -21,12 +21,13 @@ contract AlanaFactory is Ownable2Step {
     event TemplateRegistered(address indexed implementation);
     event UsdcTokenRegistered(address indexed token);
     event LockCreated(
-        address indexed lock, address indexed creator, address indexed lockManager, address implementation
+        address indexed lock, address indexed creator, address indexed primaryManager, address implementation
     );
 
     error NoTemplateRegistered();
     error UsdcNotConfigured();
     error ZeroAddress();
+    error NoManagers();
 
     constructor(address initialOwner) Ownable(initialOwner) {}
 
@@ -51,6 +52,8 @@ contract AlanaFactory is Ownable2Step {
     /// @param payInUsdc If true, the lock settles in the factory's currently registered USDC
     ///        token (reverts if none is registered) instead of native ETH. The creator picks the
     ///        currency; the factory does not pick it for them.
+    /// @param managers At least one lock manager is required; more can be added later by any
+    ///        existing manager (see `AlanaLock.addLockManager`).
     struct CreateLockParams {
         string name;
         string symbol;
@@ -58,7 +61,7 @@ contract AlanaFactory is Ownable2Step {
         uint256 expirationDuration;
         uint256 maxKeys;
         string baseTokenURI;
-        address lockManager;
+        address[] managers;
         bool transferable;
         bool payInUsdc;
     }
@@ -67,6 +70,7 @@ contract AlanaFactory is Ownable2Step {
     function createLock(CreateLockParams calldata params) external returns (address lock) {
         address template = currentTemplate;
         if (template == address(0)) revert NoTemplateRegistered();
+        if (params.managers.length == 0) revert NoManagers();
 
         address paymentToken = address(0);
         if (params.payInUsdc) {
@@ -78,17 +82,19 @@ contract AlanaFactory is Ownable2Step {
         implementationOf[lock] = template;
 
         AlanaLock(lock).initialize(
-            params.lockManager,
-            params.name,
-            params.symbol,
-            params.keyPrice,
-            params.expirationDuration,
-            params.maxKeys,
-            params.baseTokenURI,
-            params.transferable,
-            paymentToken
+            AlanaLock.InitParams({
+                managers: params.managers,
+                name: params.name,
+                symbol: params.symbol,
+                keyPrice: params.keyPrice,
+                expirationDuration: params.expirationDuration,
+                maxKeys: params.maxKeys,
+                baseTokenURI: params.baseTokenURI,
+                transferable: params.transferable,
+                paymentToken: paymentToken
+            })
         );
 
-        emit LockCreated(lock, msg.sender, params.lockManager, template);
+        emit LockCreated(lock, msg.sender, params.managers[0], template);
     }
 }

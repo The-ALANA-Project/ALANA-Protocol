@@ -57,9 +57,9 @@
             "internalType": "string"
           },
           {
-            "name": "lockManager",
-            "type": "address",
-            "internalType": "address"
+            "name": "managers",
+            "type": "address[]",
+            "internalType": "address[]"
           },
           {
             "name": "transferable",
@@ -217,7 +217,7 @@
         "internalType": "address"
       },
       {
-        "name": "lockManager",
+        "name": "primaryManager",
         "type": "address",
         "indexed": true,
         "internalType": "address"
@@ -315,6 +315,11 @@
         "internalType": "uint256"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "NoManagers",
+    "inputs": []
   },
   {
     "type": "error",

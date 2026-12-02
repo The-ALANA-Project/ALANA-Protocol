@@ -61,6 +61,12 @@ contract AlanaLockTest is Test {
         usdc.mint(bob, 1000e6);
     }
 
+    function _singleManager(address manager) internal pure returns (address[] memory) {
+        address[] memory managers = new address[](1);
+        managers[0] = manager;
+        return managers;
+    }
+
     function _createLock(
         string memory name,
         string memory symbol,
@@ -80,7 +86,7 @@ contract AlanaLockTest is Test {
                 expirationDuration: expirationDuration,
                 maxKeys: maxKeys,
                 baseTokenURI: baseTokenURI,
-                lockManager: lockManager_,
+                managers: _singleManager(lockManager_),
                 transferable: transferable,
                 payInUsdc: payInUsdc
             })
@@ -232,17 +238,61 @@ contract AlanaLockTest is Test {
         assertEq(lock.tokenURI(1), "ipfs://new-base/1");
     }
 
-    function test_TransferLockManagerSucceeds() public {
+    function test_AddLockManagerSucceeds() public {
         address newManager = makeAddr("newManager");
         vm.prank(lockManager);
-        lock.transferLockManager(newManager);
-        assertEq(lock.lockManager(), newManager);
+        lock.addLockManager(newManager);
+        assertTrue(lock.isLockManager(newManager));
+        assertTrue(lock.isLockManager(lockManager), "original manager must remain a manager too");
+        assertEq(lock.getLockManagers().length, 2);
     }
 
-    function test_TransferLockManagerRevertsOnZeroAddress() public {
+    function test_AddLockManagerRevertsOnZeroAddress() public {
         vm.prank(lockManager);
         vm.expectRevert(AlanaLock.ZeroAddress.selector);
-        lock.transferLockManager(address(0));
+        lock.addLockManager(address(0));
+    }
+
+    function test_AddLockManagerRevertsIfAlreadyManager() public {
+        vm.prank(lockManager);
+        vm.expectRevert(AlanaLock.AlreadyManager.selector);
+        lock.addLockManager(lockManager);
+    }
+
+    function test_RemoveLockManagerSucceeds() public {
+        address newManager = makeAddr("newManager");
+        vm.startPrank(lockManager);
+        lock.addLockManager(newManager);
+        lock.removeLockManager(lockManager);
+        vm.stopPrank();
+
+        assertFalse(lock.isLockManager(lockManager));
+        assertTrue(lock.isLockManager(newManager));
+        assertEq(lock.getLockManagers().length, 1);
+    }
+
+    function test_RemoveLockManagerRevertsOnLastManager() public {
+        vm.prank(lockManager);
+        vm.expectRevert(AlanaLock.CannotRemoveLastManager.selector);
+        lock.removeLockManager(lockManager);
+    }
+
+    function test_RemoveLockManagerRevertsIfNotAManager() public {
+        vm.prank(lockManager);
+        vm.expectRevert(AlanaLock.NotAManager.selector);
+        lock.removeLockManager(makeAddr("notAManager"));
+    }
+
+    function test_RemovedManagerLosesManagerPrivileges() public {
+        address newManager = makeAddr("newManager");
+        vm.startPrank(lockManager);
+        lock.addLockManager(newManager);
+        lock.removeLockManager(lockManager);
+        vm.stopPrank();
+
+        vm.prank(lockManager);
+        vm.expectRevert(AlanaLock.NotLockManager.selector);
+        lock.updateKeyPrice(5 ether);
     }
 
     function test_WithdrawRevertsOnZeroAddress() public {
@@ -277,16 +327,37 @@ contract AlanaLockTest is Test {
         lock.grantKeys(recipients, expirations);
     }
 
-    function test_InitializeRevertsOnZeroLockManager() public {
+    function _initParams(address[] memory managers, uint256 maxKeys_) internal pure returns (AlanaLock.InitParams memory) {
+        return AlanaLock.InitParams({
+            managers: managers,
+            name: "x",
+            symbol: "x",
+            keyPrice: 1,
+            expirationDuration: 1,
+            maxKeys: maxKeys_,
+            baseTokenURI: "",
+            transferable: false,
+            paymentToken: address(0)
+        });
+    }
+
+    function test_InitializeRevertsOnNoManagers() public {
+        AlanaLock freshClone = AlanaLock(Clones.clone(factory.currentTemplate()));
+        address[] memory empty = new address[](0);
+        vm.expectRevert(AlanaLock.NoManagers.selector);
+        freshClone.initialize(_initParams(empty, 1));
+    }
+
+    function test_InitializeRevertsOnZeroManagerAddress() public {
         AlanaLock freshClone = AlanaLock(Clones.clone(factory.currentTemplate()));
         vm.expectRevert(AlanaLock.ZeroAddress.selector);
-        freshClone.initialize(address(0), "x", "x", 1, 1, 1, "", false, address(0));
+        freshClone.initialize(_initParams(_singleManager(address(0)), 1));
     }
 
     function test_InitializeRevertsOnZeroMaxKeys() public {
         AlanaLock freshClone = AlanaLock(Clones.clone(factory.currentTemplate()));
         vm.expectRevert(AlanaLock.ZeroMaxKeys.selector);
-        freshClone.initialize(lockManager, "x", "x", 1, 1, 0, "", false, address(0));
+        freshClone.initialize(_initParams(_singleManager(lockManager), 0));
     }
 
     // ---- USDC-denominated locks: creators may choose ETH or USDC at creation time ----
@@ -443,7 +514,7 @@ contract AlanaLockTest is Test {
 
         MaliciousWithdrawReentrant maliciousManager = new MaliciousWithdrawReentrant(lock);
         vm.prank(lockManager);
-        lock.transferLockManager(address(maliciousManager));
+        lock.addLockManager(address(maliciousManager));
 
         maliciousManager.attack();
 

@@ -21,7 +21,8 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
 
     uint256 public constant LIFETIME = type(uint256).max;
 
-    address public lockManager;
+    mapping(address => bool) public isLockManager;
+    address[] public lockManagers;
     uint256 public keyPrice;
     uint256 public expirationDuration; // 0 means keys never expire (lifetime membership)
     uint256 public maxKeys;
@@ -39,12 +40,17 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     event KeyGranted(address indexed recipient, uint256 indexed tokenId, uint256 newExpiration);
     event KeyPriceUpdated(uint256 oldPrice, uint256 newPrice);
     event BaseTokenURIUpdated(string newBaseTokenURI);
-    event LockManagerTransferred(address indexed oldManager, address indexed newManager);
+    event LockManagerAdded(address indexed manager);
+    event LockManagerRemoved(address indexed manager);
     event Withdrawal(address indexed to, address indexed token, uint256 amount);
 
     error NotLockManager();
     error ZeroAddress();
     error ZeroMaxKeys();
+    error NoManagers();
+    error AlreadyManager();
+    error NotAManager();
+    error CannotRemoveLastManager();
     error PriceMismatch(uint256 expected, uint256 actual);
     error InsufficientPayment(uint256 expected, uint256 sent);
     error UnexpectedNativePayment();
@@ -55,7 +61,7 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     error AlreadyLifetimeMember();
 
     modifier onlyLockManager() {
-        if (msg.sender != lockManager) revert NotLockManager();
+        if (!isLockManager[msg.sender]) revert NotLockManager();
         _;
     }
 
@@ -63,34 +69,48 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
         _disableInitializers();
     }
 
-    /// @param _expirationDuration Seconds a purchase adds to a key. Pass 0 for a lifetime
+    /// @param managers Initial lock managers — at least one is required. Any manager may later
+    ///        add or remove other managers (the last remaining manager cannot be removed, so a
+    ///        lock can never end up with zero managers and permanently-stuck funds).
+    /// @param expirationDuration Seconds a purchase adds to a key. Pass 0 for a lifetime
     ///        membership that never expires.
-    /// @param _transferable Whether keys may be sent to another address after purchase.
-    /// @param _paymentToken address(0) for native ETH, otherwise an ERC-20 token address
+    /// @param transferable Whether keys may be sent to another address after purchase.
+    /// @param paymentToken address(0) for native ETH, otherwise an ERC-20 token address
     ///        (e.g. USDC) that `keyPrice` is denominated in.
-    function initialize(
-        address _lockManager,
-        string memory _name,
-        string memory _symbol,
-        uint256 _keyPrice,
-        uint256 _expirationDuration,
-        uint256 _maxKeys,
-        string memory baseURI_,
-        bool _transferable,
-        address _paymentToken
-    ) external initializer {
-        if (_lockManager == address(0)) revert ZeroAddress();
-        if (_maxKeys == 0) revert ZeroMaxKeys();
+    struct InitParams {
+        address[] managers;
+        string name;
+        string symbol;
+        uint256 keyPrice;
+        uint256 expirationDuration;
+        uint256 maxKeys;
+        string baseTokenURI;
+        bool transferable;
+        address paymentToken;
+    }
 
-        __ERC721_init(_name, _symbol);
+    function initialize(InitParams calldata params) external initializer {
+        if (params.managers.length == 0) revert NoManagers();
+        if (params.maxKeys == 0) revert ZeroMaxKeys();
 
-        lockManager = _lockManager;
-        keyPrice = _keyPrice;
-        expirationDuration = _expirationDuration;
-        maxKeys = _maxKeys;
-        _baseTokenURI = baseURI_;
-        transferable = _transferable;
-        paymentToken = _paymentToken;
+        __ERC721_init(params.name, params.symbol);
+
+        for (uint256 i = 0; i < params.managers.length; i++) {
+            address manager = params.managers[i];
+            if (manager == address(0)) revert ZeroAddress();
+            if (!isLockManager[manager]) {
+                isLockManager[manager] = true;
+                lockManagers.push(manager);
+                emit LockManagerAdded(manager);
+            }
+        }
+
+        keyPrice = params.keyPrice;
+        expirationDuration = params.expirationDuration;
+        maxKeys = params.maxKeys;
+        _baseTokenURI = params.baseTokenURI;
+        transferable = params.transferable;
+        paymentToken = params.paymentToken;
     }
 
     /// @notice Buy or extend a membership key. Reverts if the live price has moved since the
@@ -183,10 +203,34 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
         return string.concat(_baseTokenURI, Strings.toString(tokenId));
     }
 
-    function transferLockManager(address newManager) external onlyLockManager {
+    function addLockManager(address newManager) external onlyLockManager {
         if (newManager == address(0)) revert ZeroAddress();
-        emit LockManagerTransferred(lockManager, newManager);
-        lockManager = newManager;
+        if (isLockManager[newManager]) revert AlreadyManager();
+        isLockManager[newManager] = true;
+        lockManagers.push(newManager);
+        emit LockManagerAdded(newManager);
+    }
+
+    /// @notice Reverts if `manager` is the lock's only remaining manager — a lock must always
+    ///         keep at least one, or no one could ever call `withdraw`/`grantKeys`/etc. again.
+    function removeLockManager(address manager) external onlyLockManager {
+        if (!isLockManager[manager]) revert NotAManager();
+        if (lockManagers.length == 1) revert CannotRemoveLastManager();
+
+        isLockManager[manager] = false;
+        uint256 length = lockManagers.length;
+        for (uint256 i = 0; i < length; i++) {
+            if (lockManagers[i] == manager) {
+                lockManagers[i] = lockManagers[length - 1];
+                lockManagers.pop();
+                break;
+            }
+        }
+        emit LockManagerRemoved(manager);
+    }
+
+    function getLockManagers() external view returns (address[] memory) {
+        return lockManagers;
     }
 
     function withdraw(address payable to) external nonReentrant onlyLockManager {

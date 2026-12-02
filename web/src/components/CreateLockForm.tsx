@@ -49,12 +49,21 @@ export function CreateLockForm() {
   const [durationUnit, setDurationUnit] = useState<'minutes' | 'hours' | 'days'>('days')
   const [maxKeys, setMaxKeys] = useState('100')
   const [transferable, setTransferable] = useState(false)
-  const [lockManager, setLockManager] = useState('')
+  const [managers, setManagers] = useState<string[]>([''])
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
 
-  const effectiveLockManager = lockManager || account || ''
   const priceAsUsd = currency === 'ETH' && ethUsdPrice ? Number(price || '0') * ethUsdPrice : null
   const imagePreview = uploadedDataUrl || pastedImageUrl || null
+
+  function updateManager(index: number, value: string) {
+    setManagers((prev) => prev.map((m, i) => (i === index ? value : m)))
+  }
+  function addManagerField() {
+    setManagers((prev) => [...prev, ''])
+  }
+  function removeManagerField(index: number) {
+    setManagers((prev) => prev.filter((_, i) => i !== index))
+  }
 
   function handleImageChange(file: File | null) {
     if (!file) {
@@ -89,10 +98,13 @@ export function CreateLockForm() {
       setStatus({ kind: 'error', message: `Switch your wallet to chain ${targetChainId} before creating a membership.` })
       return
     }
-    if (!isAddress(effectiveLockManager)) {
-      setStatus({ kind: 'error', message: 'Lock manager must be a valid address — connect a wallet or enter one.' })
+
+    const effectiveManagers = managers.map((m, i) => (i === 0 ? m || account || '' : m)).filter(Boolean)
+    if (effectiveManagers.length === 0 || effectiveManagers.some((m) => !isAddress(m))) {
+      setStatus({ kind: 'error', message: 'Every lock manager address must be valid — connect a wallet or enter one.' })
       return
     }
+
     const maxKeysNum = Number(maxKeys)
     if (!Number.isInteger(maxKeysNum) || maxKeysNum < 1) {
       setStatus({ kind: 'error', message: 'Max keys must be a whole number of at least 1.' })
@@ -126,7 +138,7 @@ export function CreateLockForm() {
             expirationDuration,
             maxKeys: BigInt(maxKeysNum),
             baseTokenURI: '', // this prototype keeps cover image/description local, not on-chain
-            lockManager: effectiveLockManager as Address,
+            managers: effectiveManagers as Address[],
             transferable,
             payInUsdc: currency === 'USDC',
           },
@@ -171,9 +183,7 @@ export function CreateLockForm() {
     <form className="alana-card" onSubmit={handleSubmit}>
       <div className="alana-form-grid" style={{ marginBottom: 24 }}>
         <div className="alana-form-col">
-          <p className="alana-eyebrow" style={{ marginBottom: 10 }}>
-            Cover image
-          </p>
+          <label className="alana-section-label">Cover image</label>
           {imagePreview ? (
             <img className="alana-lock-image" src={imagePreview} alt="" style={{ marginBottom: 14 }} />
           ) : (
@@ -216,108 +226,135 @@ export function CreateLockForm() {
             <input id="symbol" type="text" required value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} placeholder="ALANA" />
           </div>
 
-          <div className="alana-field">
+          <div className="alana-field" style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
             <label htmlFor="description">Description (shown on the buy page, stored in this browser only)</label>
-            <textarea id="description" rows={4} value={description} onChange={(e) => setDescription(e.target.value)} />
+            <textarea
+              id="description"
+              style={{ flex: 1, resize: 'vertical', minHeight: 0 }}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
           </div>
         </div>
       </div>
 
       <div className="alana-form-block">
-        <div className="alana-form-grid">
-          <div className="alana-form-col">
-            <div className="alana-field">
-              <label htmlFor="price">Price</label>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  id="price"
-                  type="number"
-                  min="0"
-                  step="any"
-                  style={{ flex: 1 }}
-                  value={price}
-                  onChange={(e) => setPrice(e.target.value)}
-                />
-                <Dropdown
-                  value={currency}
-                  onChange={(v) => setCurrency(v as Currency)}
-                  style={{ flex: '0 0 130px' }}
-                  options={[
-                    { value: 'ETH', label: 'ETH' },
-                    { value: 'USDC', label: usdcAvailable ? 'USDC' : 'USDC (not set up)', disabled: !usdcAvailable },
-                  ]}
-                />
-              </div>
-              {currency === 'ETH' && (
-                <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
-                  {ethUsdPrice
-                    ? `~$${priceAsUsd?.toFixed(2)} at the current rate ($${ethUsdPrice.toLocaleString()}/ETH, updates every 2 min)`
-                    : 'Loading live ETH price…'}
-                  {' — buyers always pay the fixed ETH amount above, not a live-converted price.'}
-                </p>
-              )}
-              {currency === 'USDC' && (
-                <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
-                  Stable — buyers pay exactly this USDC amount regardless of ETH's price.
-                </p>
-              )}
-            </div>
-
-            <div className="alana-checkbox-row">
-              <input id="lifetime" type="checkbox" checked={isLifetime} onChange={(e) => setIsLifetime(e.target.checked)} />
-              <label htmlFor="lifetime">Lifetime membership (never expires)</label>
-            </div>
-
-            {!isLifetime && (
-              <div className="alana-field">
-                <label htmlFor="duration">Membership duration</label>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <input
-                    id="duration"
-                    type="number"
-                    min="1"
-                    style={{ flex: 1 }}
-                    value={durationValue}
-                    onChange={(e) => setDurationValue(e.target.value)}
-                  />
-                  <Dropdown
-                    value={durationUnit}
-                    onChange={(v) => setDurationUnit(v as typeof durationUnit)}
-                    style={{ flex: '0 0 130px' }}
-                    options={[
-                      { value: 'minutes', label: 'minutes' },
-                      { value: 'hours', label: 'hours' },
-                      { value: 'days', label: 'days' },
-                    ]}
-                  />
-                </div>
-              </div>
-            )}
+        <div className="alana-field">
+          <label htmlFor="price">Price</label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              id="price"
+              type="number"
+              min="0"
+              step="any"
+              style={{ flex: 1 }}
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+            />
+            <Dropdown
+              value={currency}
+              onChange={(v) => setCurrency(v as Currency)}
+              style={{ flex: '0 0 130px' }}
+              options={[
+                { value: 'ETH', label: 'ETH' },
+                { value: 'USDC', label: usdcAvailable ? 'USDC' : 'USDC (not set up)', disabled: !usdcAvailable },
+              ]}
+            />
           </div>
+          {currency === 'ETH' && (
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              {ethUsdPrice
+                ? `~$${priceAsUsd?.toFixed(2)} at the current rate ($${ethUsdPrice.toLocaleString()}/ETH, updates every 2 min)`
+                : 'Loading live ETH price…'}
+              {' — buyers always pay the fixed ETH amount above, not a live-converted price.'}
+            </p>
+          )}
+          {currency === 'USDC' && (
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              Stable — buyers pay exactly this USDC amount regardless of ETH's price.
+            </p>
+          )}
+        </div>
 
-          <div className="alana-form-col">
-            <div className="alana-field">
-              <label htmlFor="maxKeys">Max members (supply cap)</label>
-              <input id="maxKeys" type="number" min="1" step="1" value={maxKeys} onChange={(e) => setMaxKeys(e.target.value)} />
-            </div>
+        <div className="alana-field">
+          <label htmlFor="maxKeys">Max members (supply cap)</label>
+          <input id="maxKeys" type="number" min="1" step="1" value={maxKeys} onChange={(e) => setMaxKeys(e.target.value)} />
+        </div>
 
-            <div className="alana-checkbox-row">
-              <input id="transferable" type="checkbox" checked={transferable} onChange={(e) => setTransferable(e.target.checked)} />
-              <label htmlFor="transferable">Keys are transferable (unchecked = soulbound)</label>
-            </div>
+        <div className="alana-checkbox-row">
+          <input id="lifetime" type="checkbox" checked={isLifetime} onChange={(e) => setIsLifetime(e.target.checked)} />
+          <label htmlFor="lifetime">Lifetime membership (never expires)</label>
+        </div>
 
-            <div className="alana-field">
-              <label htmlFor="lockManager">Lock manager address</label>
+        {!isLifetime && (
+          <div className="alana-field">
+            <label htmlFor="duration">Membership duration</label>
+            <div style={{ display: 'flex', gap: 8 }}>
               <input
-                id="lockManager"
-                type="text"
-                placeholder={account ?? '0x…'}
-                value={lockManager}
-                onChange={(e) => setLockManager(e.target.value)}
+                id="duration"
+                type="number"
+                min="1"
+                style={{ flex: 1 }}
+                value={durationValue}
+                onChange={(e) => setDurationValue(e.target.value)}
+              />
+              <Dropdown
+                value={durationUnit}
+                onChange={(v) => setDurationUnit(v as typeof durationUnit)}
+                style={{ flex: '0 0 130px' }}
+                options={[
+                  { value: 'minutes', label: 'minutes' },
+                  { value: 'hours', label: 'hours' },
+                  { value: 'days', label: 'days' },
+                ]}
               />
             </div>
           </div>
+        )}
+
+        <div className="alana-checkbox-row">
+          <input id="transferable" type="checkbox" checked={transferable} onChange={(e) => setTransferable(e.target.checked)} />
+          <label htmlFor="transferable">Keys are transferable (unchecked = soulbound)</label>
         </div>
+
+        <div className="alana-field">
+          <label htmlFor="lockManager-0">Lock manager address</label>
+          <input
+            id="lockManager-0"
+            type="text"
+            placeholder={account ?? '0x…'}
+            value={managers[0]}
+            onChange={(e) => updateManager(0, e.target.value)}
+          />
+        </div>
+
+        {managers.slice(1).map((m, i) => (
+          <div className="alana-field" key={i + 1}>
+            <label htmlFor={`lockManager-${i + 1}`}>Additional manager</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id={`lockManager-${i + 1}`}
+                type="text"
+                placeholder="0x…"
+                style={{ flex: 1 }}
+                value={m}
+                onChange={(e) => updateManager(i + 1, e.target.value)}
+              />
+              <button
+                type="button"
+                className="alana-button alana-button-secondary"
+                style={{ width: 'auto' }}
+                onClick={() => removeManagerField(i + 1)}
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+        ))}
+
+        <button type="button" className="alana-link-button" onClick={addManagerField}>
+          + Add another manager
+        </button>
       </div>
 
       {wrongNetwork && (
@@ -340,6 +377,7 @@ export function CreateLockForm() {
       <button
         className="alana-button"
         type="submit"
+        style={{ marginTop: 16 }}
         disabled={wrongNetwork || !isConnected || status.kind === 'awaiting-signature' || status.kind === 'pending'}
       >
         {!isConnected

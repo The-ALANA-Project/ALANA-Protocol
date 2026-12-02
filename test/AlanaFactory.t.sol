@@ -19,6 +19,12 @@ contract AlanaFactoryTest is Test {
         template = new AlanaLock();
     }
 
+    function _singleManager(address manager) internal pure returns (address[] memory) {
+        address[] memory managers = new address[](1);
+        managers[0] = manager;
+        return managers;
+    }
+
     function _createLock(
         string memory name,
         string memory symbol,
@@ -38,7 +44,7 @@ contract AlanaFactoryTest is Test {
                 expirationDuration: expirationDuration,
                 maxKeys: maxKeys,
                 baseTokenURI: baseTokenURI,
-                lockManager: lockManager_,
+                managers: _singleManager(lockManager_),
                 transferable: transferable,
                 payInUsdc: payInUsdc
             })
@@ -79,10 +85,60 @@ contract AlanaFactoryTest is Test {
 
         assertTrue(lock != address(0));
         assertEq(factory.implementationOf(lock), address(template));
-        assertEq(AlanaLock(lock).lockManager(), lockManager);
+        assertTrue(AlanaLock(lock).isLockManager(lockManager));
         assertEq(AlanaLock(lock).keyPrice(), 1 ether);
         assertEq(AlanaLock(lock).expirationDuration(), 30 days);
         assertEq(AlanaLock(lock).maxKeys(), 100);
+    }
+
+    function test_CreateLockRevertsWithNoManagers() public {
+        vm.prank(owner);
+        factory.registerTemplate(address(template));
+
+        address[] memory empty = new address[](0);
+        vm.expectRevert(AlanaFactory.NoManagers.selector);
+        factory.createLock(
+            AlanaFactory.CreateLockParams({
+                name: "Pass",
+                symbol: "PASS",
+                keyPrice: 1 ether,
+                expirationDuration: 30 days,
+                maxKeys: 100,
+                baseTokenURI: "ipfs://pass/",
+                managers: empty,
+                transferable: false,
+                payInUsdc: false
+            })
+        );
+    }
+
+    function test_CreateLockWithMultipleManagers() public {
+        vm.prank(owner);
+        factory.registerTemplate(address(template));
+
+        address managerA = makeAddr("managerA");
+        address managerB = makeAddr("managerB");
+        address[] memory managers = new address[](2);
+        managers[0] = managerA;
+        managers[1] = managerB;
+
+        address lock = factory.createLock(
+            AlanaFactory.CreateLockParams({
+                name: "Pass",
+                symbol: "PASS",
+                keyPrice: 1 ether,
+                expirationDuration: 30 days,
+                maxKeys: 100,
+                baseTokenURI: "ipfs://pass/",
+                managers: managers,
+                transferable: false,
+                payInUsdc: false
+            })
+        );
+
+        assertTrue(AlanaLock(lock).isLockManager(managerA));
+        assertTrue(AlanaLock(lock).isLockManager(managerB));
+        assertEq(AlanaLock(lock).getLockManagers().length, 2);
     }
 
     function test_EachLockIsAnIndependentClone() public {
