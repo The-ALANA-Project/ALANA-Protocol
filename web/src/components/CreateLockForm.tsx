@@ -169,7 +169,7 @@ export function CreateLockForm() {
 
   return (
     <form className="alana-card" onSubmit={handleSubmit}>
-      <div className="alana-form-grid">
+      <div className="alana-form-grid" style={{ marginBottom: 24 }}>
         <div className="alana-form-col">
           <p className="alana-eyebrow" style={{ marginBottom: 10 }}>
             Cover image
@@ -224,93 +224,99 @@ export function CreateLockForm() {
       </div>
 
       <div className="alana-form-block">
-        <div className="alana-field">
-          <label htmlFor="price">Price</label>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <input
-              id="price"
-              type="number"
-              min="0"
-              step="any"
-              style={{ flex: 1 }}
-              value={price}
-              onChange={(e) => setPrice(e.target.value)}
-            />
-            <Dropdown
-              value={currency}
-              onChange={(v) => setCurrency(v as Currency)}
-              style={{ flex: '0 0 130px' }}
-              options={[
-                { value: 'ETH', label: 'ETH' },
-                { value: 'USDC', label: usdcAvailable ? 'USDC' : 'USDC (not set up)', disabled: !usdcAvailable },
-              ]}
-            />
+        <div className="alana-form-grid">
+          <div className="alana-form-col">
+            <div className="alana-field">
+              <label htmlFor="price">Price</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  id="price"
+                  type="number"
+                  min="0"
+                  step="any"
+                  style={{ flex: 1 }}
+                  value={price}
+                  onChange={(e) => setPrice(e.target.value)}
+                />
+                <Dropdown
+                  value={currency}
+                  onChange={(v) => setCurrency(v as Currency)}
+                  style={{ flex: '0 0 130px' }}
+                  options={[
+                    { value: 'ETH', label: 'ETH' },
+                    { value: 'USDC', label: usdcAvailable ? 'USDC' : 'USDC (not set up)', disabled: !usdcAvailable },
+                  ]}
+                />
+              </div>
+              {currency === 'ETH' && (
+                <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+                  {ethUsdPrice
+                    ? `~$${priceAsUsd?.toFixed(2)} at the current rate ($${ethUsdPrice.toLocaleString()}/ETH, updates every 2 min)`
+                    : 'Loading live ETH price…'}
+                  {' — buyers always pay the fixed ETH amount above, not a live-converted price.'}
+                </p>
+              )}
+              {currency === 'USDC' && (
+                <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+                  Stable — buyers pay exactly this USDC amount regardless of ETH's price.
+                </p>
+              )}
+            </div>
+
+            <div className="alana-checkbox-row">
+              <input id="lifetime" type="checkbox" checked={isLifetime} onChange={(e) => setIsLifetime(e.target.checked)} />
+              <label htmlFor="lifetime">Lifetime membership (never expires)</label>
+            </div>
+
+            {!isLifetime && (
+              <div className="alana-field">
+                <label htmlFor="duration">Membership duration</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    id="duration"
+                    type="number"
+                    min="1"
+                    style={{ flex: 1 }}
+                    value={durationValue}
+                    onChange={(e) => setDurationValue(e.target.value)}
+                  />
+                  <Dropdown
+                    value={durationUnit}
+                    onChange={(v) => setDurationUnit(v as typeof durationUnit)}
+                    style={{ flex: '0 0 130px' }}
+                    options={[
+                      { value: 'minutes', label: 'minutes' },
+                      { value: 'hours', label: 'hours' },
+                      { value: 'days', label: 'days' },
+                    ]}
+                  />
+                </div>
+              </div>
+            )}
           </div>
-          {currency === 'ETH' && (
-            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
-              {ethUsdPrice
-                ? `~$${priceAsUsd?.toFixed(2)} at the current rate ($${ethUsdPrice.toLocaleString()}/ETH, updates every 2 min)`
-                : 'Loading live ETH price…'}
-              {' — buyers always pay the fixed ETH amount above, not a live-converted price.'}
-            </p>
-          )}
-          {currency === 'USDC' && (
-            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
-              Stable — buyers pay exactly this USDC amount regardless of ETH's price.
-            </p>
-          )}
-        </div>
 
-        <div className="alana-checkbox-row">
-          <input id="lifetime" type="checkbox" checked={isLifetime} onChange={(e) => setIsLifetime(e.target.checked)} />
-          <label htmlFor="lifetime">Lifetime membership (never expires)</label>
-        </div>
+          <div className="alana-form-col">
+            <div className="alana-field">
+              <label htmlFor="maxKeys">Max members (supply cap)</label>
+              <input id="maxKeys" type="number" min="1" step="1" value={maxKeys} onChange={(e) => setMaxKeys(e.target.value)} />
+            </div>
 
-        {!isLifetime && (
-          <div className="alana-field">
-            <label htmlFor="duration">Membership duration</label>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div className="alana-checkbox-row">
+              <input id="transferable" type="checkbox" checked={transferable} onChange={(e) => setTransferable(e.target.checked)} />
+              <label htmlFor="transferable">Keys are transferable (unchecked = soulbound)</label>
+            </div>
+
+            <div className="alana-field">
+              <label htmlFor="lockManager">Lock manager address</label>
               <input
-                id="duration"
-                type="number"
-                min="1"
-                style={{ flex: 1 }}
-                value={durationValue}
-                onChange={(e) => setDurationValue(e.target.value)}
-              />
-              <Dropdown
-                value={durationUnit}
-                onChange={(v) => setDurationUnit(v as typeof durationUnit)}
-                style={{ flex: '0 0 130px' }}
-                options={[
-                  { value: 'minutes', label: 'minutes' },
-                  { value: 'hours', label: 'hours' },
-                  { value: 'days', label: 'days' },
-                ]}
+                id="lockManager"
+                type="text"
+                placeholder={account ?? '0x…'}
+                value={lockManager}
+                onChange={(e) => setLockManager(e.target.value)}
               />
             </div>
           </div>
-        )}
-
-        <div className="alana-field">
-          <label htmlFor="maxKeys">Max members (supply cap)</label>
-          <input id="maxKeys" type="number" min="1" step="1" value={maxKeys} onChange={(e) => setMaxKeys(e.target.value)} />
-        </div>
-
-        <div className="alana-checkbox-row">
-          <input id="transferable" type="checkbox" checked={transferable} onChange={(e) => setTransferable(e.target.checked)} />
-          <label htmlFor="transferable">Keys are transferable (unchecked = soulbound)</label>
-        </div>
-
-        <div className="alana-field">
-          <label htmlFor="lockManager">Lock manager address</label>
-          <input
-            id="lockManager"
-            type="text"
-            placeholder={account ?? '0x…'}
-            value={lockManager}
-            onChange={(e) => setLockManager(e.target.value)}
-          />
         </div>
       </div>
 
@@ -342,7 +348,7 @@ export function CreateLockForm() {
             ? 'Confirm in wallet…'
             : status.kind === 'pending'
               ? 'Creating…'
-              : 'Create membership'}
+              : 'Create Membership'}
       </button>
 
       {status.kind === 'error' && <div className="alana-status alana-status-error">{status.message}</div>}

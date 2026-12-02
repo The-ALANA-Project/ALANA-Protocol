@@ -305,8 +305,8 @@ export function LockPage() {
               : needsApproval
                 ? `Approve ${tokenSymbol ?? 'token'}`
                 : hasValidKey
-                  ? 'Extend membership'
-                  : 'Buy membership'}
+                  ? 'Extend Membership'
+                  : 'Buy Membership'}
         </button>
 
         {status.kind === 'error' && <div className="alana-status alana-status-error">{status.message}</div>}

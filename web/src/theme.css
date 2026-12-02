@@ -76,10 +76,11 @@ h3 {
   }
 }
 
-/* The create form needs room for a real two-column layout; the buy page stays at the
-   narrower reading-column width since it's single-column content. */
+/* The create form uses the exact same container width as the header (--alana-container-max,
+   72rem) so its edges align precisely with the logo on the left and the menu icon on the right.
+   The buy page stays at the narrower reading-column width since it's single-column content. */
 .alana-shell-wide {
-  max-width: 60rem;
+  max-width: var(--alana-container-max);
 }
 
 .alana-card {
@@ -425,17 +426,34 @@ h3 {
   margin-bottom: 18px;
 }
 
+/*
+  ALANA's actual primary-button shape, confirmed across 14 files on the real site (hero CTAs,
+  404 "Return home", cookie consent, the learner quiz's Next/Submit buttons, blog subscribe) —
+  not a one-off marketing style: h-11, asymmetric corners (rounded-tl-[4px] rounded-tr-none
+  rounded-br-[24px] rounded-bl-[4px]), accent-fill + ink text, inverting to ink-fill + accent
+  text on hover.
+*/
 .alana-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
   font-family: var(--alana-font-sans);
   font-weight: 500;
-  font-size: 1rem;
-  padding: 12px 20px;
-  border-radius: var(--alana-control-radius);
-  border: 1px solid var(--alana-ink);
+  font-size: 0.875rem;
+  padding: 0 24px;
+  border-radius: 4px 0 24px 4px;
+  border: 1px solid var(--alana-accent);
   background: var(--alana-accent);
-  color: var(--alana-accent-foreground);
+  color: var(--alana-ink);
   cursor: pointer;
   width: 100%;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.alana-button:hover:not(:disabled) {
+  background: var(--alana-ink);
+  color: var(--alana-accent);
 }
 
 .alana-button:disabled {
@@ -446,6 +464,12 @@ h3 {
 .alana-button-secondary {
   background: transparent;
   color: var(--alana-ink);
+  border-color: var(--alana-ink);
+}
+
+.alana-button-secondary:hover:not(:disabled) {
+  background: var(--alana-ink);
+  color: var(--alana-paper);
 }
 
 .alana-status {
@@ -479,7 +503,7 @@ h3 {
 
 .alana-lock-image {
   width: 100%;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 1 / 1;
   object-fit: cover;
   border-radius: var(--alana-radius);
   border: 1px solid var(--alana-border);
@@ -503,7 +527,6 @@ h3 {
   display: grid;
   grid-template-columns: 1fr;
   gap: 28px;
-  margin-bottom: 24px;
 }
 
 @media (min-width: 900px) {
