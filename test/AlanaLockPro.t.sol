@@ -1,0 +1,765 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+import {Test} from "forge-std/Test.sol";
+import {AlanaFactory} from "../src/AlanaFactory.sol";
+import {AlanaLockPro} from "../src/AlanaLockPro.sol";
+import {MaliciousPurchaseReentrantPro, MaliciousWithdrawReentrantPro} from "./mocks/MaliciousReceiver.sol";
+import {MockERC20} from "./mocks/MockERC20.sol";
+
+contract AlanaLockProTest is Test {
+    AlanaFactory internal factory;
+    AlanaLockPro internal lock; // soulbound, 30-day duration, price 1 ether, maxKeysPerAddress 1
+    AlanaLockPro internal multiKeyLock; // same, but maxKeysPerAddress 3
+    AlanaLockPro internal transferableMultiKeyLock; // transferable, maxKeysPerAddress 2
+    AlanaLockPro internal usdcLock;
+    MockERC20 internal usdc;
+
+    address internal factoryOwner = makeAddr("factoryOwner");
+    address internal lockManager = makeAddr("lockManager");
+    address internal alice = makeAddr("alice");
+    address internal bob = makeAddr("bob");
+
+    uint256 internal constant PRICE = 1 ether;
+    uint256 internal constant DURATION = 30 days;
+    uint256 internal constant CAP = 10;
+    uint256 internal constant USDC_PRICE = 10e6;
+
+    function setUp() public {
+        factory = new AlanaFactory(factoryOwner);
+        AlanaLockPro template = new AlanaLockPro();
+        usdc = new MockERC20("USD Coin", "USDC", 6, 0);
+
+        vm.startPrank(factoryOwner);
+        factory.registerProTemplate(address(template));
+        factory.addPaymentToken(address(usdc));
+        vm.stopPrank();
+
+        lock = AlanaLockPro(_createLock("Default", "DEF", PRICE, DURATION, CAP, 1, lockManager, false, address(0)));
+        multiKeyLock =
+            AlanaLockPro(_createLock("Multi", "MULTI", PRICE, DURATION, CAP, 3, lockManager, false, address(0)));
+        transferableMultiKeyLock = AlanaLockPro(
+            _createLock("TMulti", "TMULTI", PRICE, DURATION, CAP, 2, lockManager, true, address(0))
+        );
+        usdcLock = AlanaLockPro(
+            _createLock("USDC", "USDCL", USDC_PRICE, DURATION, CAP, 2, lockManager, false, address(usdc))
+        );
+
+        vm.deal(alice, 100 ether);
+        vm.deal(bob, 100 ether);
+        usdc.mint(alice, 1000e6);
+        usdc.mint(bob, 1000e6);
+    }
+
+    function _singleManager(address manager) internal pure returns (address[] memory) {
+        address[] memory managers = new address[](1);
+        managers[0] = manager;
+        return managers;
+    }
+
+    function _createLock(
+        string memory name,
+        string memory symbol,
+        uint256 keyPrice,
+        uint256 expirationDuration,
+        uint256 maxKeys,
+        uint256 maxKeysPerAddress,
+        address lockManager_,
+        bool transferable,
+        address paymentToken
+    ) internal returns (address) {
+        return factory.createProLock(
+            AlanaFactory.CreateProLockParams({
+                name: name,
+                symbol: symbol,
+                keyPrice: keyPrice,
+                expirationDuration: expirationDuration,
+                maxKeys: maxKeys,
+                maxKeysPerAddress: maxKeysPerAddress,
+                baseTokenURI: "ipfs://pro/",
+                managers: _singleManager(lockManager_),
+                transferable: transferable,
+                paymentToken: paymentToken,
+                burnReducesSupply: false
+            })
+        );
+    }
+
+    function _createLockWithBurnReducesSupply(
+        string memory name,
+        string memory symbol,
+        uint256 keyPrice,
+        uint256 maxKeys,
+        address lockManager_
+    ) internal returns (address) {
+        return factory.createProLock(
+            AlanaFactory.CreateProLockParams({
+                name: name,
+                symbol: symbol,
+                keyPrice: keyPrice,
+                expirationDuration: DURATION,
+                maxKeys: maxKeys,
+                maxKeysPerAddress: 1,
+                baseTokenURI: "ipfs://pro/",
+                managers: _singleManager(lockManager_),
+                transferable: false,
+                paymentToken: address(0),
+                burnReducesSupply: true
+            })
+        );
+    }
+
+    // ---- Default lock (maxKeysPerAddress == 1) behaves exactly like AlanaLock ----
+
+    function test_DefaultLockBehavesExactlyAsBefore() public {
+        vm.startPrank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        assertEq(lock.totalKeys(alice), 1);
+        assertTrue(lock.getHasValidKey(alice));
+        uint256 firstExpiration = lock.keyExpirationTimestampForId(lock.tokenOfOwnerByIndex(alice, 0));
+
+        // Buying again (tokenIdToExtend = 0) extends the existing key instead of minting a second.
+        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        vm.stopPrank();
+
+        assertEq(lock.totalKeys(alice), 1, "default lock must never mint a second key");
+        uint256 secondTokenId = lock.tokenOfOwnerByIndex(alice, 0);
+        assertEq(lock.keyExpirationTimestampForId(secondTokenId), firstExpiration + DURATION);
+    }
+
+    // ---- Multi-key purchase / limit / extension ----
+
+    function test_LockWithLimitThreeMintsThreeKeysThenReverts() public {
+        vm.startPrank(alice);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        assertEq(multiKeyLock.totalKeys(alice), 3);
+
+        vm.expectRevert(AlanaLockPro.MaxKeysPerAddressReached.selector);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        vm.stopPrank();
+    }
+
+    function test_ExtensionTargetsTheChosenKey() public {
+        vm.startPrank(alice);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE); // tokenId 1
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE); // tokenId 2
+        vm.stopPrank();
+
+        uint256 firstTokenId = multiKeyLock.tokenOfOwnerByIndex(alice, 0);
+        uint256 secondTokenId = multiKeyLock.tokenOfOwnerByIndex(alice, 1);
+        uint256 secondExpirationBefore = multiKeyLock.keyExpirationTimestampForId(secondTokenId);
+
+        vm.prank(alice);
+        multiKeyLock.purchase{value: PRICE}(alice, firstTokenId, PRICE);
+
+        assertEq(
+            multiKeyLock.keyExpirationTimestampForId(firstTokenId),
+            block.timestamp + DURATION + DURATION,
+            "explicitly targeted key must extend"
+        );
+        assertEq(
+            multiKeyLock.keyExpirationTimestampForId(secondTokenId),
+            secondExpirationBefore,
+            "non-targeted key must be untouched"
+        );
+        assertEq(multiKeyLock.totalKeys(alice), 2, "extending must not mint a new key");
+    }
+
+    function test_ExtensionRevertsIfCallerIsNotTheTokenOwner() public {
+        vm.prank(alice);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        uint256 tokenId = multiKeyLock.tokenOfOwnerByIndex(alice, 0);
+
+        vm.prank(bob);
+        vm.expectRevert(AlanaLockPro.NotKeyOwner.selector);
+        multiKeyLock.purchase{value: PRICE}(bob, tokenId, PRICE);
+    }
+
+    // ---- Transfers respect the recipient's limit ----
+
+    function test_TransferRespectsRecipientLimit() public {
+        vm.prank(bob);
+        transferableMultiKeyLock.purchase{value: PRICE}(bob, 0, PRICE);
+        vm.prank(bob);
+        transferableMultiKeyLock.purchase{value: PRICE}(bob, 0, PRICE);
+        assertEq(transferableMultiKeyLock.totalKeys(bob), 2, "bob is now at the cap of 2");
+
+        vm.prank(alice);
+        transferableMultiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        uint256 aliceTokenId = transferableMultiKeyLock.tokenOfOwnerByIndex(alice, 0);
+
+        vm.prank(alice);
+        vm.expectRevert(AlanaLockPro.MaxKeysPerAddressReached.selector);
+        transferableMultiKeyLock.transferFrom(alice, bob, aliceTokenId);
+    }
+
+    function test_TransferSucceedsWhenRecipientUnderLimit() public {
+        vm.prank(alice);
+        transferableMultiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        uint256 tokenId = transferableMultiKeyLock.tokenOfOwnerByIndex(alice, 0);
+
+        vm.prank(alice);
+        transferableMultiKeyLock.transferFrom(alice, bob, tokenId);
+
+        assertEq(transferableMultiKeyLock.ownerOf(tokenId), bob);
+        assertEq(transferableMultiKeyLock.totalKeys(alice), 0);
+        assertEq(transferableMultiKeyLock.totalKeys(bob), 1);
+    }
+
+    // ---- Supply cap counts all keys ----
+
+    function test_SupplyCapCountsAllKeysAcrossAllHolders() public {
+        AlanaLockPro smallCap = AlanaLockPro(
+            _createLock("Small", "SMALL", PRICE, DURATION, 2, 3, lockManager, false, address(0))
+        );
+
+        vm.prank(alice);
+        smallCap.purchase{value: PRICE}(alice, 0, PRICE); // 1/2, alice's 1st key
+        vm.prank(alice);
+        smallCap.purchase{value: PRICE}(alice, 0, PRICE); // 2/2, alice's 2nd key (still under her own per-address limit of 3)
+
+        vm.prank(bob);
+        vm.expectRevert(AlanaLockPro.LockSoldOut.selector);
+        smallCap.purchase{value: PRICE}(bob, 0, PRICE);
+
+        assertEq(smallCap.totalSupply(), 2);
+    }
+
+    // ---- Enumeration after mints, transfers, and burns ----
+
+    function test_EnumerateAllKeysOfAnOwnerAfterMintsTransfersAndBurns() public {
+        vm.startPrank(alice);
+        transferableMultiKeyLock.purchase{value: PRICE}(alice, 0, PRICE); // tokenId A
+        transferableMultiKeyLock.purchase{value: PRICE}(alice, 0, PRICE); // tokenId B
+        vm.stopPrank();
+
+        assertEq(transferableMultiKeyLock.balanceOf(alice), 2);
+        uint256 tokenA = transferableMultiKeyLock.tokenOfOwnerByIndex(alice, 0);
+        uint256 tokenB = transferableMultiKeyLock.tokenOfOwnerByIndex(alice, 1);
+        assertTrue(tokenA != tokenB);
+
+        // Transfer one away.
+        vm.prank(alice);
+        transferableMultiKeyLock.transferFrom(alice, bob, tokenB);
+        assertEq(transferableMultiKeyLock.balanceOf(alice), 1);
+        assertEq(transferableMultiKeyLock.tokenOfOwnerByIndex(alice, 0), tokenA);
+        assertEq(transferableMultiKeyLock.balanceOf(bob), 1);
+        assertEq(transferableMultiKeyLock.tokenOfOwnerByIndex(bob, 0), tokenB);
+
+        // Burn the remaining one.
+        vm.prank(alice);
+        transferableMultiKeyLock.burn(tokenA);
+        assertEq(transferableMultiKeyLock.balanceOf(alice), 0);
+        assertEq(transferableMultiKeyLock.totalSupply(), 1);
+        assertEq(transferableMultiKeyLock.tokenByIndex(0), tokenB);
+    }
+
+    // ---- getHasValidKey / totalKeys across multiple keys ----
+
+    function test_GetHasValidKeyTrueIfAnyKeyValid() public {
+        vm.startPrank(alice);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        uint256 soonExpiring = multiKeyLock.tokenOfOwnerByIndex(alice, 0);
+        vm.stopPrank();
+
+        vm.warp(block.timestamp + DURATION + 1);
+        assertFalse(multiKeyLock.getHasValidKey(alice));
+
+        vm.prank(alice);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE); // fresh second key
+        assertTrue(multiKeyLock.getHasValidKey(alice));
+        assertEq(multiKeyLock.totalKeys(alice), 2, "the expired key is still held, just expired");
+
+        soonExpiring; // silence unused-var warning; kept for readability of the scenario
+    }
+
+    // ---- maxKeysPerAddress editing ----
+
+    function test_LoweringMaxKeysPerAddressDoesNotRevokeExistingKeys() public {
+        vm.startPrank(alice);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        vm.stopPrank();
+        assertEq(multiKeyLock.totalKeys(alice), 3);
+
+        vm.prank(lockManager);
+        multiKeyLock.updateMaxKeysPerAddress(1);
+
+        assertEq(multiKeyLock.totalKeys(alice), 3, "existing keys must not be revoked retroactively");
+        assertTrue(multiKeyLock.getHasValidKey(alice));
+
+        // But alice can't acquire a fourth key now that she's over the new cap.
+        vm.prank(alice);
+        vm.expectRevert(AlanaLockPro.MaxKeysPerAddressReached.selector);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+    }
+
+    function test_UpdateMaxKeysPerAddressRevertsOnZero() public {
+        vm.prank(lockManager);
+        vm.expectRevert(AlanaLockPro.ZeroMaxKeysPerAddress.selector);
+        multiKeyLock.updateMaxKeysPerAddress(0);
+    }
+
+    function test_InitializeRevertsOnZeroMaxKeysPerAddress() public {
+        vm.expectRevert(AlanaLockPro.ZeroMaxKeysPerAddress.selector);
+        _createLock("Bad", "BAD", PRICE, DURATION, CAP, 0, lockManager, false, address(0));
+    }
+
+    // ---- USDC path ----
+
+    function test_UsdcPurchaseGrantsValidKey() public {
+        vm.startPrank(alice);
+        usdc.approve(address(usdcLock), USDC_PRICE);
+        usdcLock.purchase(alice, 0, USDC_PRICE);
+        vm.stopPrank();
+
+        assertTrue(usdcLock.getHasValidKey(alice));
+        assertEq(usdc.balanceOf(address(usdcLock)), USDC_PRICE);
+    }
+
+    // ---- owner() / burn / sales pause / editing (ported baseline, same contract class) ----
+
+    function test_OwnerEqualsCreatorAfterCreation() public view {
+        assertEq(lock.owner(), lockManager);
+        assertTrue(lock.isOwner(lockManager));
+    }
+
+    function test_BurnFreesASlotOnACappedLock() public {
+        AlanaLockPro tinyCap = AlanaLockPro(
+            _createLock("Tiny", "TINY", PRICE, DURATION, 1, 1, lockManager, false, address(0))
+        );
+        vm.prank(alice);
+        tinyCap.purchase{value: PRICE}(alice, 0, PRICE);
+        assertEq(tinyCap.totalSupply(), 1);
+
+        uint256 tokenId = tinyCap.tokenOfOwnerByIndex(alice, 0);
+        vm.prank(alice);
+        tinyCap.burn(tokenId);
+
+        vm.prank(bob);
+        tinyCap.purchase{value: PRICE}(bob, 0, PRICE); // would revert LockSoldOut if the slot didn't free up
+        assertEq(tinyCap.totalSupply(), 1);
+    }
+
+    function test_PurchaseRevertsWhilePaused() public {
+        vm.prank(lockManager);
+        lock.setSalesPaused(true);
+
+        vm.prank(alice);
+        vm.expectRevert(AlanaLockPro.SalesPaused.selector);
+        lock.purchase{value: PRICE}(alice, 0, PRICE);
+    }
+
+    function test_CannotSetMaxKeysBelowSupply() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE);
+
+        vm.prank(lockManager);
+        vm.expectRevert(abi.encodeWithSelector(AlanaLockPro.NewMaxKeysBelowSupply.selector, 0, 1));
+        lock.updateMaxKeys(0);
+    }
+
+    function test_WithdrawPartialAmountLeavesRemainder() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE);
+
+        address payee = makeAddr("payee");
+        vm.prank(lockManager);
+        lock.withdraw(address(0), payable(payee), PRICE / 2);
+
+        assertEq(payee.balance, PRICE / 2);
+        assertEq(address(lock).balance, PRICE / 2);
+    }
+
+    function test_WithdrawRecoversStrayToken() public {
+        MockERC20 stray = new MockERC20("Stray", "STRAY", 18, 0);
+        stray.mint(address(lock), 500 ether);
+
+        address payee = makeAddr("strayPayee");
+        vm.prank(lockManager);
+        lock.withdraw(address(stray), payable(payee), 0);
+
+        assertEq(stray.balanceOf(payee), 500 ether);
+    }
+
+    function test_UsdcWithdrawSendsTokenBalance() public {
+        vm.startPrank(alice);
+        usdc.approve(address(usdcLock), USDC_PRICE);
+        usdcLock.purchase(alice, 0, USDC_PRICE);
+        vm.stopPrank();
+
+        address payee = makeAddr("usdcPayee");
+        vm.prank(lockManager);
+        usdcLock.withdraw(address(usdc), payable(payee), 0);
+
+        assertEq(usdc.balanceOf(payee), USDC_PRICE);
+    }
+
+    // ---- initialize reverts ----
+
+    function test_InitializeRevertsOnNoManagers() public {
+        address[] memory empty = new address[](0);
+        vm.expectRevert(AlanaFactory.NoManagers.selector);
+        factory.createProLock(
+            AlanaFactory.CreateProLockParams({
+                name: "Bad",
+                symbol: "BAD",
+                keyPrice: PRICE,
+                expirationDuration: DURATION,
+                maxKeys: CAP,
+                maxKeysPerAddress: 1,
+                baseTokenURI: "ipfs://bad/",
+                managers: empty,
+                transferable: false,
+                paymentToken: address(0),
+                burnReducesSupply: false
+            })
+        );
+    }
+
+    function test_InitializeRevertsOnZeroMaxKeys() public {
+        vm.expectRevert(AlanaLockPro.ZeroMaxKeys.selector);
+        _createLock("Bad", "BAD", PRICE, DURATION, 0, 1, lockManager, false, address(0));
+    }
+
+    // ---- purchase() revert paths ----
+
+    function test_PurchaseRevertsOnZeroRecipient() public {
+        vm.prank(alice);
+        vm.expectRevert(AlanaLockPro.ZeroAddress.selector);
+        lock.purchase{value: PRICE}(address(0), 0, PRICE);
+    }
+
+    function test_RevertsOnStalePrice() public {
+        vm.prank(lockManager);
+        lock.updateKeyPrice(2 ether);
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(AlanaLockPro.PriceMismatch.selector, PRICE, 2 ether));
+        lock.purchase{value: PRICE}(alice, 0, PRICE);
+    }
+
+    function test_RevertsOnValueMismatch_Under() public {
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(AlanaLockPro.InsufficientPayment.selector, PRICE, PRICE - 1));
+        lock.purchase{value: PRICE - 1}(alice, 0, PRICE);
+    }
+
+    function test_RevertsOnValueMismatch_Over() public {
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(AlanaLockPro.InsufficientPayment.selector, PRICE, PRICE + 1));
+        lock.purchase{value: PRICE + 1}(alice, 0, PRICE);
+    }
+
+    function test_UsdcPurchaseRevertsIfNativeValueAlsoSent() public {
+        vm.startPrank(alice);
+        usdc.approve(address(usdcLock), USDC_PRICE);
+        vm.expectRevert(AlanaLockPro.UnexpectedNativePayment.selector);
+        usdcLock.purchase{value: 1}(alice, 0, USDC_PRICE);
+        vm.stopPrank();
+    }
+
+    function test_SupplyCapBlocksNewBuyersNotExtensions() public {
+        AlanaLockPro tinyCap = AlanaLockPro(
+            _createLock("Tiny", "TINY", PRICE, DURATION, 1, 1, lockManager, false, address(0))
+        );
+        vm.prank(alice);
+        tinyCap.purchase{value: PRICE}(alice, 0, PRICE); // 1/1, at cap
+
+        vm.prank(bob);
+        vm.expectRevert(AlanaLockPro.LockSoldOut.selector);
+        tinyCap.purchase{value: PRICE}(bob, 0, PRICE);
+
+        // Alice can still extend even though the lock is at capacity.
+        vm.prank(alice);
+        tinyCap.purchase{value: PRICE}(alice, 0, PRICE);
+        assertEq(tinyCap.totalSupply(), 1);
+    }
+
+    function test_LifetimeMembershipCannotBeRepurchased() public {
+        AlanaLockPro lifetimeLock = AlanaLockPro(
+            _createLock("Lifetime", "LIFE", PRICE, 0, CAP, 1, lockManager, false, address(0))
+        );
+        vm.startPrank(alice);
+        lifetimeLock.purchase{value: PRICE}(alice, 0, PRICE);
+        assertEq(lifetimeLock.keyExpirationTimestampForId(lifetimeLock.tokenOfOwnerByIndex(alice, 0)), lifetimeLock.LIFETIME());
+
+        vm.expectRevert(AlanaLockPro.AlreadyLifetimeMember.selector);
+        lifetimeLock.purchase{value: PRICE}(alice, 0, PRICE);
+        vm.stopPrank();
+    }
+
+    // ---- transfers: soulbound revert + non-transferable default ----
+
+    function test_SoulboundLockRevertsOnTransfer() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE); // `lock` is soulbound (transferable = false)
+        uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
+
+        vm.prank(alice);
+        vm.expectRevert(AlanaLockPro.KeysAreNonTransferable.selector);
+        lock.transferFrom(alice, bob, tokenId);
+    }
+
+    // ---- grantKeys ----
+
+    function test_GrantKeysIsFreeAndSetsExpiration() public {
+        address[] memory recipients = new address[](1);
+        recipients[0] = alice;
+        uint256[] memory expirations = new uint256[](1);
+        expirations[0] = block.timestamp + 1 days;
+
+        vm.prank(lockManager);
+        lock.grantKeys(recipients, expirations);
+
+        assertEq(lock.totalKeys(alice), 1);
+        uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
+        assertEq(lock.keyExpirationTimestampForId(tokenId), expirations[0]);
+        assertEq(alice.balance, 100 ether, "grantKeys must not charge the recipient");
+    }
+
+    function test_GrantKeysRevertsOnArrayLengthMismatch() public {
+        address[] memory recipients = new address[](2);
+        recipients[0] = alice;
+        recipients[1] = bob;
+        uint256[] memory expirations = new uint256[](1);
+        expirations[0] = block.timestamp + 1 days;
+
+        vm.prank(lockManager);
+        vm.expectRevert(AlanaLockPro.ArrayLengthMismatch.selector);
+        lock.grantKeys(recipients, expirations);
+    }
+
+    function test_OnlyManagerCanGrantKeys() public {
+        address[] memory recipients = new address[](1);
+        recipients[0] = alice;
+        uint256[] memory expirations = new uint256[](1);
+        expirations[0] = block.timestamp + 1 days;
+
+        vm.prank(alice);
+        vm.expectRevert(AlanaLockPro.NotLockManager.selector);
+        lock.grantKeys(recipients, expirations);
+    }
+
+    // ---- base URI / tokenURI / name+symbol ----
+
+    function test_TokenURIUsesThisLocksOwnBaseURI() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
+
+        assertEq(lock.tokenURI(tokenId), string.concat("ipfs://pro/", vm.toString(tokenId)));
+    }
+
+    function test_ManagerCanUpdateBaseTokenURI() public {
+        vm.prank(lockManager);
+        lock.setBaseTokenURI("ipfs://new/");
+
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
+        assertEq(lock.tokenURI(tokenId), string.concat("ipfs://new/", vm.toString(tokenId)));
+    }
+
+    function test_NameAndSymbolUpdateReflectsInNameAndSymbol() public {
+        vm.prank(lockManager);
+        lock.setNameAndSymbol("New Name", "NEW");
+
+        assertEq(lock.name(), "New Name");
+        assertEq(lock.symbol(), "NEW");
+    }
+
+    // ---- updateKeyPrice / updateExpirationDuration ----
+
+    function test_OnlyManagerCanUpdatePrice() public {
+        vm.prank(alice);
+        vm.expectRevert(AlanaLockPro.NotLockManager.selector);
+        lock.updateKeyPrice(2 ether);
+    }
+
+    function test_DurationChangeLeavesExistingKeysUntouched() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
+        uint256 expirationBefore = lock.keyExpirationTimestampForId(tokenId);
+
+        vm.prank(lockManager);
+        lock.updateExpirationDuration(1 days);
+
+        assertEq(lock.keyExpirationTimestampForId(tokenId), expirationBefore);
+    }
+
+    // ---- lock managers: add / remove / ordering / owner() interplay ----
+
+    function test_AddLockManagerSucceeds() public {
+        vm.prank(lockManager);
+        lock.addLockManager(alice);
+
+        assertTrue(lock.isLockManager(alice));
+        assertEq(lock.getLockManagers().length, 2);
+    }
+
+    function test_AddLockManagerRevertsOnZeroAddress() public {
+        vm.prank(lockManager);
+        vm.expectRevert(AlanaLockPro.ZeroAddress.selector);
+        lock.addLockManager(address(0));
+    }
+
+    function test_AddLockManagerRevertsIfAlreadyManager() public {
+        vm.prank(lockManager);
+        vm.expectRevert(AlanaLockPro.AlreadyManager.selector);
+        lock.addLockManager(lockManager);
+    }
+
+    function test_RemoveLockManagerRevertsOnLastManager() public {
+        vm.prank(lockManager);
+        vm.expectRevert(AlanaLockPro.CannotRemoveLastManager.selector);
+        lock.removeLockManager(lockManager);
+    }
+
+    function test_RemoveLockManagerRevertsIfNotAManager() public {
+        vm.prank(lockManager);
+        vm.expectRevert(AlanaLockPro.NotAManager.selector);
+        lock.removeLockManager(alice);
+    }
+
+    function test_RemovingFirstManagerMovesOwnershipToNextInOrder() public {
+        vm.startPrank(lockManager);
+        lock.addLockManager(alice);
+        lock.addLockManager(bob);
+
+        vm.expectEmit(true, true, false, false, address(lock));
+        emit AlanaLockPro.OwnershipTransferred(lockManager, alice);
+        lock.removeLockManager(lockManager);
+        vm.stopPrank();
+
+        assertEq(lock.owner(), alice);
+        assertFalse(lock.isLockManager(lockManager));
+    }
+
+    function test_RemovedManagerLosesManagerPrivileges() public {
+        vm.startPrank(lockManager);
+        lock.addLockManager(alice);
+        lock.removeLockManager(lockManager);
+        vm.stopPrank();
+
+        vm.prank(lockManager);
+        vm.expectRevert(AlanaLockPro.NotLockManager.selector);
+        lock.updateKeyPrice(5 ether);
+    }
+
+    // ---- reentrancy ----
+
+    function test_ReentrantPurchaseIsBlocked() public {
+        MaliciousPurchaseReentrantPro attacker = new MaliciousPurchaseReentrantPro(lock);
+        vm.deal(address(attacker), 10 ether);
+
+        attacker.attack{value: PRICE}();
+
+        assertTrue(attacker.reentered());
+        assertTrue(attacker.reentryReverted(), "reentrant purchase call must revert");
+        assertEq(lock.totalSupply(), 1, "only the outer purchase should have minted");
+    }
+
+    function test_ReentrantWithdrawIsBlocked() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE);
+
+        MaliciousWithdrawReentrantPro maliciousManager = new MaliciousWithdrawReentrantPro(lock);
+        vm.prank(lockManager);
+        lock.addLockManager(address(maliciousManager));
+
+        maliciousManager.attack();
+
+        assertTrue(maliciousManager.reentered());
+        assertTrue(maliciousManager.reentryReverted(), "reentrant withdraw call must revert");
+        assertEq(address(lock).balance, 0, "full balance should only be withdrawn once");
+    }
+
+    // ---- burn: stranger cannot ----
+
+    function test_StrangerCannotBurn() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
+
+        vm.prank(bob);
+        vm.expectRevert(AlanaLockPro.NotOwnerOrApproved.selector);
+        lock.burn(tokenId);
+    }
+
+    // ---- fuzz: funds accounting + supply cap invariants ----
+
+    function testFuzz_PurchaseAccountingInvariants(uint8 buyerSeed, uint8 numPurchases) public {
+        numPurchases = uint8(bound(numPurchases, 0, 20));
+        uint256 expectedBalance;
+        uint256 expectedSupply;
+
+        for (uint256 i = 0; i < numPurchases; i++) {
+            address buyer = address(uint160(uint256(keccak256(abi.encode(buyerSeed, i % 5)))));
+            vm.deal(buyer, PRICE);
+
+            bool wasNewHolder = lock.totalKeys(buyer) == 0;
+            if (wasNewHolder && expectedSupply >= CAP) {
+                vm.prank(buyer);
+                vm.expectRevert(AlanaLockPro.LockSoldOut.selector);
+                lock.purchase{value: PRICE}(buyer, 0, PRICE);
+                continue;
+            }
+
+            vm.prank(buyer);
+            lock.purchase{value: PRICE}(buyer, 0, PRICE);
+            expectedBalance += PRICE;
+            if (wasNewHolder) expectedSupply += 1;
+        }
+
+        assertEq(address(lock).balance, expectedBalance);
+        assertEq(lock.totalSupply(), expectedSupply);
+        assertLe(lock.totalSupply(), CAP);
+    }
+
+    // ---- burnReducesSupply ----
+
+    function test_DefaultBurnFreesSlotWithoutReducingCap() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
+
+        vm.prank(alice);
+        lock.burn(tokenId);
+
+        assertEq(lock.maxKeys(), CAP, "default behavior must never touch maxKeys");
+        assertEq(lock.totalSupply(), 0);
+    }
+
+    function test_BurnReducesSupplyWhenEnabled() public {
+        AlanaLockPro scarceLock =
+            AlanaLockPro(_createLockWithBurnReducesSupply("Scarce", "SCARCE", PRICE, 10, lockManager));
+
+        vm.prank(alice);
+        scarceLock.purchase{value: PRICE}(alice, 0, PRICE);
+        uint256 tokenId = scarceLock.tokenOfOwnerByIndex(alice, 0);
+        assertEq(scarceLock.maxKeys(), 10);
+
+        vm.prank(alice);
+        scarceLock.burn(tokenId);
+
+        assertEq(scarceLock.maxKeys(), 9, "burning must permanently shrink the cap");
+        assertEq(scarceLock.totalSupply(), 0);
+
+        // The edition is now capped at 9 forever, not reopened to a new buyer at slot 10.
+        vm.prank(bob);
+        scarceLock.purchase{value: PRICE}(bob, 0, PRICE);
+        assertEq(scarceLock.totalSupply(), 1);
+        assertEq(scarceLock.maxKeys(), 9);
+    }
+
+    function test_OnlyManagerCanSetBurnReducesSupply() public {
+        vm.prank(alice);
+        vm.expectRevert(AlanaLockPro.NotLockManager.selector);
+        lock.setBurnReducesSupply(true);
+    }
+}

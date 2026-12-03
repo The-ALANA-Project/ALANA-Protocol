@@ -1,7 +1,8 @@
 export type Deployment = {
   chainId: number
   factory: `0x${string}`
-  template: `0x${string}`
+  liteTemplate: `0x${string}`
+  proTemplate: `0x${string}`
   usdc: `0x${string}` // all-zero address if no USDC token is registered on this chain yet
   owner: `0x${string}`
 }

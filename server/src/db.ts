@@ -14,28 +14,39 @@ db.exec(`
     lock_address TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     image_url TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'membership',
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (chain_id, lock_address)
   )
 `)
+
+// Added after the table already existed in some environments — ALTER TABLE has no "IF NOT
+// EXISTS" for columns, so this is guarded instead of baked into the CREATE TABLE above.
+try {
+  db.exec(`ALTER TABLE pages ADD COLUMN kind TEXT NOT NULL DEFAULT 'membership'`)
+} catch {
+  // column already exists
+}
 
 export type PageRow = {
   chain_id: number
   lock_address: string
   description: string
   image_url: string
+  kind: string
   updated_at: number
 }
 
 const getStmt = db.prepare<[number, string], PageRow>(
   'SELECT * FROM pages WHERE chain_id = ? AND lock_address = ?',
 )
-const upsertStmt = db.prepare<[number, string, string, string, number]>(`
-  INSERT INTO pages (chain_id, lock_address, description, image_url, updated_at)
-  VALUES (?, ?, ?, ?, ?)
+const upsertStmt = db.prepare<[number, string, string, string, string, number]>(`
+  INSERT INTO pages (chain_id, lock_address, description, image_url, kind, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?)
   ON CONFLICT(chain_id, lock_address) DO UPDATE SET
     description = excluded.description,
     image_url = excluded.image_url,
+    kind = excluded.kind,
     updated_at = excluded.updated_at
 `)
 
@@ -48,6 +59,7 @@ export function upsertPage(
   lockAddress: string,
   description: string,
   imageUrl: string,
+  kind: string,
 ): void {
-  upsertStmt.run(chainId, lockAddress.toLowerCase(), description, imageUrl, Date.now())
+  upsertStmt.run(chainId, lockAddress.toLowerCase(), description, imageUrl, kind, Date.now())
 }

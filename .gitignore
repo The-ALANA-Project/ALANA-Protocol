@@ -17,6 +17,7 @@ deployments/31337.json
 node_modules/
 dist/
 .DS_Store
+.vite/
 
 # server/ local sqlite data
 server/data.sqlite

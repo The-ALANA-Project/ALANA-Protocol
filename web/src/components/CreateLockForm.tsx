@@ -88,6 +88,8 @@ export function CreateLockForm({
   const [durationUnit, setDurationUnit] = useState<'minutes' | 'hours' | 'days'>('days')
   const [maxKeys, setMaxKeys] = useState('100')
   const [transferable, setTransferable] = useState(false)
+  const [advancedMode, setAdvancedMode] = useState(false)
+  const [maxKeysPerAddress, setMaxKeysPerAddress] = useState('1')
   const [managers, setManagers] = useState<string[]>([''])
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
 
@@ -150,6 +152,12 @@ export function CreateLockForm({
       return
     }
 
+    const maxKeysPerAddressNum = Number(maxKeysPerAddress)
+    if (advancedMode && (!Number.isInteger(maxKeysPerAddressNum) || maxKeysPerAddressNum < 1)) {
+      setStatus({ kind: 'error', message: 'Keys per wallet must be a whole number of at least 1.' })
+      return
+    }
+
     let keyPrice: bigint
     try {
       keyPrice = currency === 'ETH' ? parseEther(price || '0') : parseUnits(price || '0', USDC_DECIMALS)
@@ -165,25 +173,55 @@ export function CreateLockForm({
 
     try {
       setStatus({ kind: 'awaiting-signature' })
-      const hash = await writeContractAsync({
-        address: deployment.factory,
-        abi: ALANA_FACTORY_ABI,
-        functionName: 'createLock',
-        args: [
-          {
-            name,
-            symbol,
-            keyPrice,
-            expirationDuration,
-            maxKeys: BigInt(maxKeysNum),
-            baseTokenURI: '', // this prototype keeps cover image/description local, not on-chain
-            managers: effectiveManagers as Address[],
-            transferable,
-            payInUsdc: currency === 'USDC',
-          },
-        ],
-        chainId: targetChainId,
-      })
+      const paymentToken = currency === 'USDC' ? deployment.usdc : zeroAddress
+      const hash = await writeContractAsync(
+        advancedMode
+          ? {
+              address: deployment.factory,
+              abi: ALANA_FACTORY_ABI,
+              functionName: 'createProLock',
+              args: [
+                {
+                  name,
+                  symbol,
+                  keyPrice,
+                  expirationDuration,
+                  maxKeys: BigInt(maxKeysNum),
+                  maxKeysPerAddress: BigInt(maxKeysPerAddressNum),
+                  baseTokenURI: '', // this prototype keeps cover image/description local, not on-chain
+                  managers: effectiveManagers as Address[],
+                  transferable,
+                  paymentToken,
+                  // Products default to shrinking the edition permanently when a key is burned
+                  // (scarcity); memberships default to reopening the seat for someone else.
+                  burnReducesSupply: kind === 'product',
+                },
+              ],
+              chainId: targetChainId,
+            }
+          : {
+              address: deployment.factory,
+              abi: ALANA_FACTORY_ABI,
+              functionName: 'createLiteLock',
+              args: [
+                {
+                  name,
+                  symbol,
+                  keyPrice,
+                  expirationDuration,
+                  maxKeys: BigInt(maxKeysNum),
+                  baseTokenURI: '', // this prototype keeps cover image/description local, not on-chain
+                  managers: effectiveManagers as Address[],
+                  transferable,
+                  paymentToken,
+                  // Products default to shrinking the edition permanently when a key is burned
+                  // (scarcity); memberships default to reopening the seat for someone else.
+                  burnReducesSupply: kind === 'product',
+                },
+              ],
+              chainId: targetChainId,
+            },
+      )
       setStatus({ kind: 'pending', hash })
 
       const receipt = await publicClient!.waitForTransactionReceipt({ hash })
@@ -210,6 +248,7 @@ export function CreateLockForm({
         description,
         imageDataUrl: imagePreview,
         createdAt: Date.now(),
+        kind,
       })
 
       navigate(`/lock/${targetChainId}/${lockAddress}`)
@@ -362,6 +401,29 @@ export function CreateLockForm({
           <input id="transferable" type="checkbox" checked={transferable} onChange={(e) => setTransferable(e.target.checked)} />
           <label htmlFor="transferable">Keys are transferable (unchecked = soulbound)</label>
         </div>
+
+        <div className="alana-checkbox-row">
+          <input id="advancedMode" type="checkbox" checked={advancedMode} onChange={(e) => setAdvancedMode(e.target.checked)} />
+          <label htmlFor="advancedMode">Advanced: allow a single wallet to hold more than one key</label>
+        </div>
+
+        {advancedMode && (
+          <div className="alana-field">
+            <label htmlFor="maxKeysPerAddress">Keys per wallet</label>
+            <input
+              id="maxKeysPerAddress"
+              type="number"
+              min="1"
+              step="1"
+              value={maxKeysPerAddress}
+              onChange={(e) => setMaxKeysPerAddress(e.target.value)}
+            />
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              How many keys one wallet may hold on this lock. You can raise or lower this later —
+              lowering it never takes away keys a wallet already has.
+            </p>
+          </div>
+        )}
 
         <div className="alana-field">
           <label htmlFor="lockManager-0">Lock manager address</label>

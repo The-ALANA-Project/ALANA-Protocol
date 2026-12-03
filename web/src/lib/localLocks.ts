@@ -10,6 +10,7 @@ export type LocalLockMeta = {
   description: string
   imageDataUrl: string | null
   createdAt: number
+  kind: 'membership' | 'product'
 }
 
 const STORAGE_KEY = 'alana-local-locks'

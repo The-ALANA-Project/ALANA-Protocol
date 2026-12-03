@@ -1,10 +1,12 @@
 import alanaLockAbiJson from './alanaLockAbi.json'
+import alanaLockProAbiJson from './alanaLockProAbi.json'
 import alanaFactoryAbiJson from './alanaFactoryAbi.json'
 import erc20AbiJson from './erc20Abi.json'
 
 // Not `as const` — TS can't const-assert a module import, and wagmi's full literal-ABI type
 // inference isn't essential here. Read results are cast explicitly at each call site instead.
 export const ALANA_LOCK_ABI = alanaLockAbiJson
+export const ALANA_LOCK_PRO_ABI = alanaLockProAbiJson
 export const ALANA_FACTORY_ABI = alanaFactoryAbiJson
 export const ERC20_ABI = erc20AbiJson
 

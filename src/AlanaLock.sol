@@ -29,20 +29,35 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     uint256 public totalSupply;
     bool public transferable;
     address public paymentToken; // address(0) = native ETH; otherwise an ERC-20 (e.g. USDC)
+    bool public salesPaused;
+    // false (default): burning frees a slot for someone else to buy — right for memberships,
+    // where a seat should reopen when a member leaves. true: burning permanently shrinks
+    // maxKeys by one — right for limited-edition products, where destroying a unit should
+    // shrink the edition, not quietly let a new one take its place.
+    bool public burnReducesSupply;
 
     string private _baseTokenURI;
     uint256 private _nextTokenId;
+    string private _lockName;
+    string private _lockSymbol;
 
     mapping(address => uint256) public keyOf; // account => tokenId, 0 means no key ever issued
     mapping(uint256 => uint256) public keyExpirationTimestampForId; // tokenId => expiration (LIFETIME = never expires)
 
     event KeyPurchased(address indexed recipient, uint256 indexed tokenId, uint256 pricePaid, uint256 newExpiration);
     event KeyGranted(address indexed recipient, uint256 indexed tokenId, uint256 newExpiration);
+    event KeyBurned(address indexed owner, uint256 indexed tokenId);
     event KeyPriceUpdated(uint256 oldPrice, uint256 newPrice);
     event BaseTokenURIUpdated(string newBaseTokenURI);
     event LockManagerAdded(address indexed manager);
     event LockManagerRemoved(address indexed manager);
     event Withdrawal(address indexed to, address indexed token, uint256 amount);
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+    event SalesPausedUpdated(bool paused);
+    event MaxKeysUpdated(uint256 oldMax, uint256 newMax);
+    event ExpirationDurationUpdated(uint256 oldDuration, uint256 newDuration);
+    event NameAndSymbolUpdated(string newName, string newSymbol);
+    event BurnReducesSupplyUpdated(bool burnReducesSupply);
 
     error NotLockManager();
     error ZeroAddress();
@@ -59,6 +74,9 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     error KeysAreNonTransferable();
     error RecipientAlreadyHasKey();
     error AlreadyLifetimeMember();
+    error SalesPaused();
+    error NotOwnerOrApproved();
+    error NewMaxKeysBelowSupply(uint256 requested, uint256 currentSupply);
 
     modifier onlyLockManager() {
         if (!isLockManager[msg.sender]) revert NotLockManager();
@@ -87,6 +105,7 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
         string baseTokenURI;
         bool transferable;
         address paymentToken;
+        bool burnReducesSupply;
     }
 
     function initialize(InitParams calldata params) external initializer {
@@ -94,6 +113,8 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
         if (params.maxKeys == 0) revert ZeroMaxKeys();
 
         __ERC721_init(params.name, params.symbol);
+        _lockName = params.name;
+        _lockSymbol = params.symbol;
 
         for (uint256 i = 0; i < params.managers.length; i++) {
             address manager = params.managers[i];
@@ -111,6 +132,7 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
         _baseTokenURI = params.baseTokenURI;
         transferable = params.transferable;
         paymentToken = params.paymentToken;
+        burnReducesSupply = params.burnReducesSupply;
     }
 
     /// @notice Buy or extend a membership key. Reverts if the live price has moved since the
@@ -119,6 +141,7 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     ///         `paymentToken == address(0)`, otherwise pulls `keyPrice` of `paymentToken` from
     ///         the caller via `transferFrom` — the caller must have approved this lock first.
     function purchase(address recipient, uint256 expectedPrice) external payable nonReentrant {
+        if (salesPaused) revert SalesPaused();
         if (recipient == address(0)) revert ZeroAddress();
         if (expectedPrice != keyPrice) revert PriceMismatch(expectedPrice, keyPrice);
 
@@ -203,6 +226,77 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
         return string.concat(_baseTokenURI, Strings.toString(tokenId));
     }
 
+    function name() public view override returns (string memory) {
+        return _lockName;
+    }
+
+    function symbol() public view override returns (string memory) {
+        return _lockSymbol;
+    }
+
+    function setNameAndSymbol(string calldata newName, string calldata newSymbol) external onlyLockManager {
+        _lockName = newName;
+        _lockSymbol = newSymbol;
+        emit NameAndSymbolUpdated(newName, newSymbol);
+    }
+
+    /// @notice `newMax` can never drop below the keys already issued — existing members are never
+    ///         retroactively invalidated by tightening the cap.
+    function updateMaxKeys(uint256 newMax) external onlyLockManager {
+        if (newMax < totalSupply) revert NewMaxKeysBelowSupply(newMax, totalSupply);
+        emit MaxKeysUpdated(maxKeys, newMax);
+        maxKeys = newMax;
+    }
+
+    /// @notice Applies to future purchases/extensions only — every key already issued keeps the
+    ///         expiration it was already given.
+    function updateExpirationDuration(uint256 newDuration) external onlyLockManager {
+        emit ExpirationDurationUpdated(expirationDuration, newDuration);
+        expirationDuration = newDuration;
+    }
+
+    function setSalesPaused(bool paused) external onlyLockManager {
+        salesPaused = paused;
+        emit SalesPausedUpdated(paused);
+    }
+
+    function setBurnReducesSupply(bool value) external onlyLockManager {
+        burnReducesSupply = value;
+        emit BurnReducesSupplyUpdated(value);
+    }
+
+    /// @notice Display-only: marketplaces like OpenSea call `owner()` to show a collection creator.
+    ///         Grants no power — every privileged function here checks `isLockManager`, never this.
+    ///         Change it by reordering `lockManagers`, not by a setter (none exists on purpose).
+    function owner() external view returns (address) {
+        return lockManagers[0];
+    }
+
+    function isOwner(address account) external view returns (bool) {
+        return lockManagers[0] == account;
+    }
+
+    /// @notice Permanently destroys the caller's own key (or one they're approved for). Pays
+    ///         nothing — a burn is not a refund. Works on soulbound locks: the `transferable`
+    ///         check in `_update` only blocks transfers between two non-zero addresses, not burns.
+    function burn(uint256 tokenId) external {
+        address tokenOwner = _requireOwned(tokenId);
+        if (!_isAuthorized(tokenOwner, msg.sender, tokenId)) revert NotOwnerOrApproved();
+
+        if (keyOf[tokenOwner] == tokenId) {
+            keyOf[tokenOwner] = 0;
+        }
+        delete keyExpirationTimestampForId[tokenId];
+        totalSupply -= 1;
+        _burn(tokenId);
+        emit KeyBurned(tokenOwner, tokenId);
+
+        if (burnReducesSupply) {
+            emit MaxKeysUpdated(maxKeys, maxKeys - 1);
+            maxKeys -= 1;
+        }
+    }
+
     function addLockManager(address newManager) external onlyLockManager {
         if (newManager == address(0)) revert ZeroAddress();
         if (isLockManager[newManager]) revert AlreadyManager();
@@ -213,38 +307,61 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
 
     /// @notice Reverts if `manager` is the lock's only remaining manager — a lock must always
     ///         keep at least one, or no one could ever call `withdraw`/`grantKeys`/etc. again.
+    /// @dev Shifts remaining managers down to preserve order, rather than swap-and-pop — `owner()`
+    ///      reads `lockManagers[0]`, and swap-and-pop would silently hand ownership to whichever
+    ///      manager happened to be last in the array when manager 0 is removed.
     function removeLockManager(address manager) external onlyLockManager {
         if (!isLockManager[manager]) revert NotAManager();
-        if (lockManagers.length == 1) revert CannotRemoveLastManager();
+        uint256 length = lockManagers.length;
+        if (length == 1) revert CannotRemoveLastManager();
 
         isLockManager[manager] = false;
-        uint256 length = lockManagers.length;
+        address previousOwner = lockManagers[0];
+        uint256 removedIndex = length;
         for (uint256 i = 0; i < length; i++) {
             if (lockManagers[i] == manager) {
-                lockManagers[i] = lockManagers[length - 1];
-                lockManagers.pop();
+                removedIndex = i;
                 break;
             }
         }
+        for (uint256 i = removedIndex; i < length - 1; i++) {
+            lockManagers[i] = lockManagers[i + 1];
+        }
+        lockManagers.pop();
         emit LockManagerRemoved(manager);
+
+        if (removedIndex == 0) {
+            emit OwnershipTransferred(previousOwner, lockManagers[0]);
+        }
     }
 
     function getLockManagers() external view returns (address[] memory) {
         return lockManagers;
     }
 
-    function withdraw(address payable to) external nonReentrant onlyLockManager {
-        if (to == address(0)) revert ZeroAddress();
+    /// @notice Withdraws `amount` of `tokenAddress` (address(0) for native ETH) to `recipient`.
+    ///         `amount == 0` withdraws the full available balance — this also lets a manager
+    ///         recover a stray token sent to the lock by mistake, not just `paymentToken`.
+    function withdraw(address tokenAddress, address payable recipient, uint256 amount)
+        external
+        nonReentrant
+        onlyLockManager
+    {
+        if (recipient == address(0)) revert ZeroAddress();
 
-        if (paymentToken == address(0)) {
+        if (tokenAddress == address(0)) {
             uint256 balance = address(this).balance;
-            emit Withdrawal(to, paymentToken, balance);
-            (bool success,) = to.call{value: balance}("");
+            uint256 toSend = amount == 0 ? balance : amount;
+            if (toSend > balance) toSend = balance;
+            emit Withdrawal(recipient, tokenAddress, toSend);
+            (bool success,) = recipient.call{value: toSend}("");
             require(success, "withdraw failed");
         } else {
-            uint256 balance = IERC20(paymentToken).balanceOf(address(this));
-            emit Withdrawal(to, paymentToken, balance);
-            IERC20(paymentToken).safeTransfer(to, balance);
+            uint256 balance = IERC20(tokenAddress).balanceOf(address(this));
+            uint256 toSend = amount == 0 ? balance : amount;
+            if (toSend > balance) toSend = balance;
+            emit Withdrawal(recipient, tokenAddress, toSend);
+            IERC20(tokenAddress).safeTransfer(recipient, toSend);
         }
     }
 

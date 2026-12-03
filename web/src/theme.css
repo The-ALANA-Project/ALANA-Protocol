@@ -384,6 +384,14 @@ h3 {
   margin: 0 24px 20px;
 }
 
+/* Separates distinct settings within a card (e.g. withdraw / price / pause) without repeating
+   explanatory text for each one. */
+.alana-divider {
+  height: 1px;
+  background: var(--alana-muted);
+  margin: 20px 0;
+}
+
 .alana-drawer-section {
   padding: 0 24px 24px;
 }
@@ -439,10 +447,12 @@ h3 {
 
 /*
   ALANA's actual primary-button shape, confirmed across 14 files on the real site (hero CTAs,
-  404 "Return home", cookie consent, the learner quiz's Next/Submit buttons, blog subscribe) —
-  not a one-off marketing style: h-11, asymmetric corners (rounded-tl-[4px] rounded-tr-none
-  rounded-br-[24px] rounded-bl-[4px]), accent-fill + ink text, inverting to ink-fill + accent
-  text on hover.
+  404 "Return home", cookie consent, the learner quiz's Next/Submit buttons, blog subscribe):
+  h-11, asymmetric corners (rounded-tl-[4px] rounded-tr-none rounded-br-[24px] rounded-bl-[4px]),
+  accent-fill + ink text, inverting to ink-fill + accent text on hover. The real site's border
+  color matches its own fill (so it's invisible at rest, by their design) — Stella asked for a
+  visibly distinct fine outline instead (2026-12-03), so the border here is ink-colored rather
+  than accent-colored: a deliberate departure from the literal real-site match, not a bug.
 */
 .alana-button {
   display: inline-flex;
@@ -454,7 +464,7 @@ h3 {
   font-size: 0.875rem;
   padding: 0 24px;
   border-radius: 4px 0 24px 4px;
-  border: 1px solid var(--alana-accent);
+  border: 1px solid var(--alana-ink);
   background: var(--alana-accent);
   color: var(--alana-ink);
   cursor: pointer;

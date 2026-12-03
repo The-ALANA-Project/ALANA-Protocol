@@ -36,6 +36,9 @@ server's scope grows.)
 - [ ] Outbound email — N/A, this service sends no email.
 - [x] No hot-wallet relayer signs or pays on a user's behalf — the server has no private key at all.
 
+| 11 | `owner()` must not be reassignable by an unrelated storage reorder | `AlanaLock._update`-adjacent: `removeLockManager` (both contracts) | `removeLockManager` previously used swap-and-pop, which moves the last manager into a removed manager's slot. Once `owner()` (added 2026-12-03) reads `lockManagers[0]`, this would have silently handed ownership to whichever manager happened to be last in the array. Fixed to shift remaining managers down, preserving order; emits `OwnershipTransferred` only when index 0 actually changes. | `test_RemovingFirstManagerMovesOwnershipToNextInOrder_NotLast` (Lite), `test_RemovingFirstManagerMovesOwnershipToNextInOrder` (Pro) |
+| 12 | `withdraw`'s arbitrary recipient and `grantKeys`'s external-call ordering are accepted patterns, not bugs | `AlanaLock.withdraw`, `AlanaLock.grantKeys` (both contracts) | Slither flags both as High/Medium by default (`arbitrary-send-eth`, `reentrancy-no-eth`). Reviewed 2026-12-03: `withdraw`'s recipient is an intentional, `onlyLockManager`-gated parameter — the whole point of the function. `grantKeys`'s `_safeMint` external call happens before the expiration write, but the function is `nonReentrant`, so no reentrant call into any guarded function can succeed. No fix needed; documented so a future audit doesn't re-flag these as new. | Covered by existing `test_ReentrantPurchaseIsBlocked`/`test_ReentrantWithdrawIsBlocked` style tests on both contracts |
+
 ## Open items
 
 - The brief mentioned a third email ("another security issue") that had not arrived as of

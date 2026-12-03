@@ -5,10 +5,12 @@ import {Script} from "forge-std/Script.sol";
 import {console} from "forge-std/console.sol";
 import {AlanaFactory} from "../src/AlanaFactory.sol";
 import {AlanaLock} from "../src/AlanaLock.sol";
+import {AlanaLockPro} from "../src/AlanaLockPro.sol";
 import {MockERC20} from "../test/mocks/MockERC20.sol";
 
-/// @notice Deploys AlanaFactory + the AlanaLock template, registers the template (and a USDC
-///         token if applicable), and writes deployments/<chainId>.json for the frontend to read.
+/// @notice Deploys AlanaFactory + both lock templates (Lite and Pro), registers them (and a USDC
+///         token on the payment allow-list if applicable), and writes deployments/<chainId>.json
+///         for the frontend to read.
 /// @dev Required env vars: PRIVATE_KEY (deployer), ALANA_OWNER (factory owner — the deploy
 ///      refuses to proceed if the deployed factory's owner ends up different from this address).
 ///      Optional: USDC_ADDRESS on non-local chains — NOT guessed or hardcoded here; if you want
@@ -18,7 +20,7 @@ import {MockERC20} from "../test/mocks/MockERC20.sol";
 ///
 ///      If the deployer is not the same address as ALANA_OWNER (the recommended setup for real
 ///      deployments — "a fresh deployer wallet holding no other privileges"), this script cannot
-///      call the owner-only setup functions itself. It deploys the factory/template/mock-USDC
+///      call the owner-only setup functions itself. It deploys the factory/templates/mock-USDC
 ///      and prints the exact `cast send` commands the real owner must run afterward.
 contract Deploy is Script {
     function run() external {
@@ -30,7 +32,8 @@ contract Deploy is Script {
         vm.startBroadcast(deployerKey);
 
         AlanaFactory factory = new AlanaFactory(expectedOwner);
-        AlanaLock template = new AlanaLock();
+        AlanaLock liteTemplate = new AlanaLock();
+        AlanaLockPro proTemplate = new AlanaLockPro();
 
         address usdc;
         if (block.chainid == 31337) {
@@ -40,9 +43,10 @@ contract Deploy is Script {
         }
 
         if (deployerIsOwner) {
-            factory.registerTemplate(address(template));
+            factory.registerLiteTemplate(address(liteTemplate));
+            factory.registerProTemplate(address(proTemplate));
             if (usdc != address(0)) {
-                factory.setUsdcToken(usdc);
+                factory.addPaymentToken(usdc);
             }
         }
 
@@ -50,10 +54,11 @@ contract Deploy is Script {
 
         require(factory.owner() == expectedOwner, "deployed factory owner does not match ALANA_OWNER");
 
-        console.log("AlanaFactory:  ", address(factory));
-        console.log("AlanaLock template:", address(template));
-        console.log("USDC token:    ", usdc);
-        console.log("Owner:         ", factory.owner());
+        console.log("AlanaFactory:      ", address(factory));
+        console.log("AlanaLock (Lite):  ", address(liteTemplate));
+        console.log("AlanaLockPro (Pro):", address(proTemplate));
+        console.log("USDC token:        ", usdc);
+        console.log("Owner:             ", factory.owner());
 
         if (!deployerIsOwner) {
             console.log("");
@@ -62,8 +67,17 @@ contract Deploy is Script {
                 string.concat(
                     "  cast send ",
                     vm.toString(address(factory)),
-                    ' "registerTemplate(address)" ',
-                    vm.toString(address(template)),
+                    ' "registerLiteTemplate(address)" ',
+                    vm.toString(address(liteTemplate)),
+                    " --private-key <OWNER_KEY> --rpc-url <RPC>"
+                )
+            );
+            console.log(
+                string.concat(
+                    "  cast send ",
+                    vm.toString(address(factory)),
+                    ' "registerProTemplate(address)" ',
+                    vm.toString(address(proTemplate)),
                     " --private-key <OWNER_KEY> --rpc-url <RPC>"
                 )
             );
@@ -72,7 +86,7 @@ contract Deploy is Script {
                     string.concat(
                         "  cast send ",
                         vm.toString(address(factory)),
-                        ' "setUsdcToken(address)" ',
+                        ' "addPaymentToken(address)" ',
                         vm.toString(usdc),
                         " --private-key <OWNER_KEY> --rpc-url <RPC>"
                     )
@@ -88,8 +102,11 @@ contract Deploy is Script {
             '  "factory": "',
             vm.toString(address(factory)),
             '",\n',
-            '  "template": "',
-            vm.toString(address(template)),
+            '  "liteTemplate": "',
+            vm.toString(address(liteTemplate)),
+            '",\n',
+            '  "proTemplate": "',
+            vm.toString(address(proTemplate)),
             '",\n',
             '  "usdc": "',
             vm.toString(usdc),

@@ -32,8 +32,8 @@ contract AlanaLockTest is Test {
         usdc = new MockERC20("USD Coin", "USDC", 6, 0);
 
         vm.startPrank(factoryOwner);
-        factory.registerTemplate(address(template));
-        factory.setUsdcToken(address(usdc));
+        factory.registerLiteTemplate(address(template));
+        factory.addPaymentToken(address(usdc));
         vm.stopPrank();
 
         lock = AlanaLock(
@@ -78,8 +78,8 @@ contract AlanaLockTest is Test {
         bool transferable,
         bool payInUsdc
     ) internal returns (address) {
-        return factory.createLock(
-            AlanaFactory.CreateLockParams({
+        return factory.createLiteLock(
+            AlanaFactory.CreateLiteLockParams({
                 name: name,
                 symbol: symbol,
                 keyPrice: keyPrice,
@@ -88,7 +88,31 @@ contract AlanaLockTest is Test {
                 baseTokenURI: baseTokenURI,
                 managers: _singleManager(lockManager_),
                 transferable: transferable,
-                payInUsdc: payInUsdc
+                paymentToken: payInUsdc ? address(usdc) : address(0),
+                burnReducesSupply: false
+            })
+        );
+    }
+
+    function _createLockWithBurnReducesSupply(
+        string memory name,
+        string memory symbol,
+        uint256 keyPrice,
+        uint256 maxKeys_,
+        address lockManager_
+    ) internal returns (address) {
+        return factory.createLiteLock(
+            AlanaFactory.CreateLiteLockParams({
+                name: name,
+                symbol: symbol,
+                keyPrice: keyPrice,
+                expirationDuration: DURATION,
+                maxKeys: maxKeys_,
+                baseTokenURI: "ipfs://x/",
+                managers: _singleManager(lockManager_),
+                transferable: false,
+                paymentToken: address(0),
+                burnReducesSupply: true
             })
         );
     }
@@ -202,7 +226,7 @@ contract AlanaLockTest is Test {
     function test_OnlyManagerCanWithdraw() public {
         vm.prank(alice);
         vm.expectRevert(AlanaLock.NotLockManager.selector);
-        lock.withdraw(payable(alice));
+        lock.withdraw(address(0), payable(alice), 0);
     }
 
     function test_OnlyManagerCanGrantKeys() public {
@@ -298,7 +322,7 @@ contract AlanaLockTest is Test {
     function test_WithdrawRevertsOnZeroAddress() public {
         vm.prank(lockManager);
         vm.expectRevert(AlanaLock.ZeroAddress.selector);
-        lock.withdraw(payable(address(0)));
+        lock.withdraw(address(0), payable(address(0)), 0);
     }
 
     function test_PurchaseRevertsOnZeroRecipient() public {
@@ -337,25 +361,26 @@ contract AlanaLockTest is Test {
             maxKeys: maxKeys_,
             baseTokenURI: "",
             transferable: false,
-            paymentToken: address(0)
+            paymentToken: address(0),
+            burnReducesSupply: false
         });
     }
 
     function test_InitializeRevertsOnNoManagers() public {
-        AlanaLock freshClone = AlanaLock(Clones.clone(factory.currentTemplate()));
+        AlanaLock freshClone = AlanaLock(Clones.clone(factory.liteTemplate()));
         address[] memory empty = new address[](0);
         vm.expectRevert(AlanaLock.NoManagers.selector);
         freshClone.initialize(_initParams(empty, 1));
     }
 
     function test_InitializeRevertsOnZeroManagerAddress() public {
-        AlanaLock freshClone = AlanaLock(Clones.clone(factory.currentTemplate()));
+        AlanaLock freshClone = AlanaLock(Clones.clone(factory.liteTemplate()));
         vm.expectRevert(AlanaLock.ZeroAddress.selector);
         freshClone.initialize(_initParams(_singleManager(address(0)), 1));
     }
 
     function test_InitializeRevertsOnZeroMaxKeys() public {
-        AlanaLock freshClone = AlanaLock(Clones.clone(factory.currentTemplate()));
+        AlanaLock freshClone = AlanaLock(Clones.clone(factory.liteTemplate()));
         vm.expectRevert(AlanaLock.ZeroMaxKeys.selector);
         freshClone.initialize(_initParams(_singleManager(lockManager), 0));
     }
@@ -399,7 +424,7 @@ contract AlanaLockTest is Test {
 
         address payee = makeAddr("usdcPayee");
         vm.prank(lockManager);
-        usdcLock.withdraw(payable(payee));
+        usdcLock.withdraw(address(usdc), payable(payee), 0);
 
         assertEq(usdc.balanceOf(payee), USDC_PRICE);
         assertEq(usdc.balanceOf(address(usdcLock)), 0);
@@ -412,7 +437,7 @@ contract AlanaLockTest is Test {
 
         address payee = makeAddr("payee");
         vm.prank(lockManager);
-        lock.withdraw(payable(payee));
+        lock.withdraw(address(0), payable(payee), 0);
 
         assertEq(payee.balance, PRICE);
         assertEq(address(lock).balance, 0);
@@ -551,5 +576,317 @@ contract AlanaLockTest is Test {
         assertEq(address(lock).balance, expectedBalance);
         assertEq(lock.totalSupply(), expectedSupply);
         assertLe(lock.totalSupply(), CAP);
+    }
+
+    // ---- owner() / isOwner() ----
+
+    function test_OwnerEqualsCreatorAfterCreation() public view {
+        assertEq(lock.owner(), lockManager);
+        assertTrue(lock.isOwner(lockManager));
+    }
+
+    function test_OwnerUnchangedAfterAddingManager() public {
+        vm.prank(lockManager);
+        lock.addLockManager(alice);
+        assertEq(lock.owner(), lockManager);
+    }
+
+    function test_RemovingFirstManagerMovesOwnershipToNextInOrder_NotLast() public {
+        vm.startPrank(lockManager);
+        lock.addLockManager(alice);
+        lock.addLockManager(bob);
+        vm.stopPrank();
+        // Managers in order: [lockManager, alice, bob]
+
+        vm.prank(lockManager);
+        vm.expectEmit(true, true, false, false, address(lock));
+        emit AlanaLock.OwnershipTransferred(lockManager, alice);
+        lock.removeLockManager(lockManager);
+
+        assertEq(lock.owner(), alice, "ownership must pass to the next manager in order, not the last");
+    }
+
+    function test_RemovingMiddleManagerLeavesOwnerUnchanged() public {
+        vm.startPrank(lockManager);
+        lock.addLockManager(alice);
+        lock.addLockManager(bob);
+        lock.removeLockManager(alice);
+        vm.stopPrank();
+
+        assertEq(lock.owner(), lockManager);
+    }
+
+    function test_OwnerGrantsNoPrivilegedPower() public {
+        // A manager who is NOT owner() (lockManagers[0]) must still be able to do everything a
+        // manager can — proving privileged functions check isLockManager, never owner().
+        vm.prank(lockManager);
+        lock.addLockManager(alice);
+        assertTrue(lock.owner() != alice);
+
+        vm.prank(alice);
+        lock.updateKeyPrice(2 ether); // would revert if any privileged path checked owner() instead
+        assertEq(lock.keyPrice(), 2 ether);
+    }
+
+    // ---- burn ----
+
+    function test_OwnerBurnsOwnKeyOnSoulboundLock() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lock.keyOf(alice);
+
+        vm.prank(alice);
+        lock.burn(tokenId);
+
+        assertEq(lock.totalSupply(), 0);
+        assertEq(lock.keyOf(alice), 0);
+        vm.expectRevert();
+        lock.ownerOf(tokenId);
+    }
+
+    function test_ApprovedAddressCanBurn() public {
+        vm.prank(alice);
+        transferableLock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = transferableLock.keyOf(alice);
+
+        vm.prank(alice);
+        transferableLock.approve(bob, tokenId);
+
+        vm.prank(bob);
+        transferableLock.burn(tokenId);
+
+        assertEq(transferableLock.totalSupply(), 0);
+    }
+
+    function test_StrangerCannotBurn() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lock.keyOf(alice);
+
+        vm.prank(bob);
+        vm.expectRevert(AlanaLock.NotOwnerOrApproved.selector);
+        lock.burn(tokenId);
+    }
+
+    function test_BurnFreesASlotOnACappedLock() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        vm.prank(bob);
+        lock.purchase{value: PRICE}(bob, PRICE);
+        assertEq(lock.totalSupply(), CAP);
+
+        uint256 aliceTokenId = lock.keyOf(alice);
+        vm.prank(alice);
+        lock.burn(aliceTokenId);
+
+        address carol = makeAddr("carol");
+        vm.deal(carol, PRICE);
+        vm.prank(carol);
+        lock.purchase{value: PRICE}(carol, PRICE); // would revert LockSoldOut if the slot didn't free up
+        assertEq(lock.totalSupply(), CAP);
+    }
+
+    function test_BurnPaysNothingAndLockBalanceUnchanged() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 balanceBefore = address(lock).balance;
+        uint256 tokenId = lock.keyOf(alice);
+
+        vm.prank(alice);
+        lock.burn(tokenId);
+
+        assertEq(address(lock).balance, balanceBefore);
+        assertEq(alice.balance, 100 ether - PRICE, "burn must not refund");
+    }
+
+    function test_TokenIdNotReusedAfterBurn() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 firstTokenId = lock.keyOf(alice);
+
+        vm.prank(alice);
+        lock.burn(firstTokenId);
+
+        vm.prank(bob);
+        lock.purchase{value: PRICE}(bob, PRICE);
+        uint256 secondTokenId = lock.keyOf(bob);
+
+        assertTrue(secondTokenId != firstTokenId);
+    }
+
+    // ---- Sales pause ----
+
+    function test_PurchaseRevertsWhilePaused() public {
+        vm.prank(lockManager);
+        lock.setSalesPaused(true);
+
+        vm.prank(alice);
+        vm.expectRevert(AlanaLock.SalesPaused.selector);
+        lock.purchase{value: PRICE}(alice, PRICE);
+    }
+
+    function test_OtherFunctionsStillWorkWhilePaused() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+
+        vm.prank(lockManager);
+        lock.setSalesPaused(true);
+
+        // Managers can still withdraw.
+        vm.prank(lockManager);
+        lock.withdraw(address(0), payable(lockManager), 0);
+
+        // Managers can still grant keys.
+        address[] memory recipients = new address[](1);
+        recipients[0] = bob;
+        uint256[] memory expirations = new uint256[](1);
+        expirations[0] = block.timestamp + 1 days;
+        vm.prank(lockManager);
+        lock.grantKeys(recipients, expirations);
+
+        // Members can still burn their own key.
+        uint256 aliceTokenId = lock.keyOf(alice);
+        vm.prank(alice);
+        lock.burn(aliceTokenId);
+    }
+
+    function test_OnlyManagerCanTogglePause() public {
+        vm.prank(alice);
+        vm.expectRevert(AlanaLock.NotLockManager.selector);
+        lock.setSalesPaused(true);
+    }
+
+    function test_ResumingRestoresPurchases() public {
+        vm.startPrank(lockManager);
+        lock.setSalesPaused(true);
+        lock.setSalesPaused(false);
+        vm.stopPrank();
+
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE); // would revert if still paused
+        assertEq(lock.totalSupply(), 1);
+    }
+
+    // ---- Editing a lock after creation ----
+
+    function test_CannotSetMaxKeysBelowSupply() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        vm.prank(bob);
+        lock.purchase{value: PRICE}(bob, PRICE);
+
+        vm.prank(lockManager);
+        vm.expectRevert(abi.encodeWithSelector(AlanaLock.NewMaxKeysBelowSupply.selector, 1, 2));
+        lock.updateMaxKeys(1);
+    }
+
+    function test_DurationChangeLeavesExistingKeysUntouched() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 expirationBefore = lock.keyExpirationTimestampFor(alice);
+
+        vm.prank(lockManager);
+        lock.updateExpirationDuration(1 days);
+
+        assertEq(lock.keyExpirationTimestampFor(alice), expirationBefore);
+    }
+
+    function test_OnlyManagerCanUpdateMaxKeysOrDuration() public {
+        vm.prank(alice);
+        vm.expectRevert(AlanaLock.NotLockManager.selector);
+        lock.updateMaxKeys(5);
+
+        vm.prank(alice);
+        vm.expectRevert(AlanaLock.NotLockManager.selector);
+        lock.updateExpirationDuration(1 days);
+    }
+
+    function test_NameAndSymbolUpdateReflectsInNameAndSymbol() public {
+        vm.prank(lockManager);
+        lock.setNameAndSymbol("New Name", "NEW");
+
+        assertEq(lock.name(), "New Name");
+        assertEq(lock.symbol(), "NEW");
+    }
+
+    // ---- Withdraw: partial amount + stray token recovery ----
+
+    function test_WithdrawPartialAmountLeavesRemainder() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+
+        address payee = makeAddr("partialPayee");
+        vm.prank(lockManager);
+        lock.withdraw(address(0), payable(payee), PRICE / 2);
+
+        assertEq(payee.balance, PRICE / 2);
+        assertEq(address(lock).balance, PRICE / 2);
+    }
+
+    function test_WithdrawRecoversStrayToken() public {
+        MockERC20 strayToken = new MockERC20("Stray", "STRAY", 18, 0);
+        strayToken.mint(address(lock), 500 ether);
+
+        address payee = makeAddr("strayPayee");
+        vm.prank(lockManager);
+        lock.withdraw(address(strayToken), payable(payee), 0);
+
+        assertEq(strayToken.balanceOf(payee), 500 ether);
+    }
+
+    // ---- burnReducesSupply ----
+
+    function test_DefaultBurnFreesSlotWithoutReducingCap() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lock.keyOf(alice);
+
+        vm.prank(alice);
+        lock.burn(tokenId);
+
+        assertEq(lock.maxKeys(), CAP, "default behavior must never touch maxKeys");
+        assertEq(lock.totalSupply(), 0);
+    }
+
+    function test_BurnReducesSupplyWhenEnabled() public {
+        AlanaLock scarceLock =
+            AlanaLock(_createLockWithBurnReducesSupply("Scarce", "SCARCE", PRICE, 10, lockManager));
+
+        vm.prank(alice);
+        scarceLock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = scarceLock.keyOf(alice);
+        assertEq(scarceLock.maxKeys(), 10);
+
+        vm.prank(alice);
+        scarceLock.burn(tokenId);
+
+        assertEq(scarceLock.maxKeys(), 9, "burning must permanently shrink the cap");
+        assertEq(scarceLock.totalSupply(), 0);
+
+        // The edition is now capped at 9 forever, not reopened to a new buyer at slot 10.
+        vm.prank(bob);
+        scarceLock.purchase{value: PRICE}(bob, PRICE);
+        assertEq(scarceLock.totalSupply(), 1);
+        assertEq(scarceLock.maxKeys(), 9);
+    }
+
+    function test_OnlyManagerCanSetBurnReducesSupply() public {
+        vm.prank(alice);
+        vm.expectRevert(AlanaLock.NotLockManager.selector);
+        lock.setBurnReducesSupply(true);
+    }
+
+    function test_SetBurnReducesSupplyTakesEffectImmediately() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lock.keyOf(alice);
+
+        vm.prank(lockManager);
+        lock.setBurnReducesSupply(true);
+
+        vm.prank(alice);
+        lock.burn(tokenId);
+
+        assertEq(lock.maxKeys(), CAP - 1);
     }
 }

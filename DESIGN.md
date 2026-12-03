@@ -204,3 +204,117 @@ crytic-compile combination (`Unknown file: foundry-pp/DeployHelper...`), a known
 crytic-compile/Foundry compatibility gap unrelated to this code. Worked around by running Slither
 directly against each `src/*.sol` file via `--compile-force-framework solc` with the project's
 remappings. Revisit before the audit gate in case a project-wide run becomes necessary.
+
+## Two lock tiers: AlanaLock ("Lite") and AlanaLockPro ("Pro") — 2026-12-03
+
+ALANA Protocol is being extended for a third-party creator (Unlock-experienced) who needs a fuller
+feature set than ALANA's own memberships use — restoring the features originally scoped out,
+per a correction brief reviewed against `PublicLock`. Rather than adding these as opt-in flags on
+the single existing `AlanaLock` contract, they live in a **new, separate contract,
+`AlanaLockPro`**, registered as a second template on the same factory. Reasoning: features like
+ERC-721 enumeration add real per-transaction gas cost to *every* mint/transfer/burn, unconditionally,
+regardless of whether a given lock actually uses the feature — that cost would otherwise be forced
+onto every buyer of ALANA's own simple locks for a feature they never benefit from. A creator (or
+`createLiteLock`/`createProLock` caller) now explicitly picks the tier at creation.
+
+**Measured gas cost of enumeration** (not estimated — isolated single-call `forge test
+--gas-report` runs, `src/AlanaLockPro.sol` vs `src/AlanaLock.sol`, same scenario):
+
+| Operation | Lite | Pro | Difference |
+|---|---|---|---|
+| First purchase (mint) | 148,649 | 178,831 | +30,182 (+20%) |
+| Transfer | 68,005 | 74,140 | +6,135 (+9%) |
+
+This is the real cost of `ERC721EnumerableUpgradeable`'s `_ownedTokens`/`_allTokens` bookkeeping.
+It confirms the dual-template split was worth the added maintenance (two contracts to keep in
+sync) rather than a shared contract with feature flags.
+
+`AlanaFactory` now has two independent template slots (`liteTemplate`, `proTemplate`, each with
+its own `registerXTemplate` setter) instead of one `currentTemplate`, and two creation entry
+points, `createLiteLock`/`createProLock`, each with its own tightly-scoped params struct rather
+than one struct with fields that are meaningless for the other tier.
+
+### AlanaLockPro: items 1+2 from the correction brief (multi-key + enumeration)
+
+- `maxKeysPerAddress` (per lock, ≥1, manager-editable via `updateMaxKeysPerAddress`). With the
+  default of 1, `purchase` behaves identically to `AlanaLock` — buying again extends the existing
+  key. Above 1, `purchase(recipient, tokenIdToExtend, expectedPrice)` mints a new key while under
+  the limit (`tokenIdToExtend == 0`), or extends a specific key once the caller passes its ID.
+- No more `keyOf[account]` mapping — `AlanaLockPro` inherits `ERC721EnumerableUpgradeable`, so
+  `balanceOf`/`tokenOfOwnerByIndex`/`totalSupply` (now a function, not a state variable) are the
+  source of truth. `getHasValidKey`/`totalKeys` iterate an account's keys via
+  `tokenOfOwnerByIndex` rather than reading a single mapping.
+- Transfers check the *recipient's* `balanceOf` against `maxKeysPerAddress` in `_update`, not a
+  single "already has a key" flag.
+- **Decision**: lowering `maxKeysPerAddress` below a wallet's current key count never revokes or
+  burns their existing keys — it only blocks that wallet from acquiring more until they're back
+  under the new cap (mirrors how `updateExpirationDuration` only affects future purchases).
+- `grantKeys` was ported as-is for this phase (mint if the recipient has zero keys, otherwise
+  extend their first key by overwriting its expiration) — a granter role, forward-only extension
+  rule, and `grantKeyExtension` are brief item 8, an explicit next phase, not silently folded in
+  here.
+
+### Lite-side additions (applies to both tiers, ported to each contract)
+
+- `owner()`/`isOwner()` — display-only, returns `lockManagers[0]`, grants no privileged power
+  (every real check is `isLockManager`). **Fixed `removeLockManager`**: it previously used
+  swap-and-pop, which would have silently handed `owner()` to whichever manager happened to be
+  last in the array when manager 0 was removed. Now shifts remaining managers down to preserve
+  order, and emits `OwnershipTransferred` only when index 0 actually changes.
+- `burn(tokenId)` — owner or approved address only, pays nothing, works on soulbound locks (the
+  `transferable` check only blocks transfer between two non-zero addresses, not a burn to
+  `address(0)`), frees a slot under the supply cap, token IDs are never reused.
+- `setSalesPaused(bool)` — blocks only `purchase`; every other function (reads, transfers, burns,
+  refunds-when-built, `grantKeys`, `withdraw`, manager actions) keeps working while paused, so
+  members can always exit and managers can always withdraw.
+- Editing: `updateMaxKeys` (reverts below current supply), `updateExpirationDuration` (future
+  purchases only, existing keys untouched), `setNameAndSymbol` (own `_lockName`/`_lockSymbol`
+  storage, overriding `name()`/`symbol()` rather than relying on OZ's init-only internal storage).
+- `withdraw` signature changed from `withdraw(address payable to)` to
+  `withdraw(address tokenAddress, address payable recipient, uint256 amount)` — matches Unlock's
+  own `PublicLock.withdraw` naming and shape. `amount == 0` withdraws everything (old behavior);
+  a nonzero amount allows a partial withdrawal, which `item 3`'s planned `refundReserve` will
+  depend on (a withdraw that always drains the full balance can't honor a reserve). `tokenAddress`
+  also lets a manager recover a stray token sent to the lock by mistake, not just the lock's own
+  configured `paymentToken`.
+
+### Payment tokens: allow-list replaces `usdcToken`/`payInUsdc` (brief item 7, infrastructure only)
+
+`AlanaFactory.allowedPaymentTokens(address) -> bool` + `addPaymentToken`/`removePaymentToken`
+(owner-only) replace the old single `usdcToken` slot and `payInUsdc` boolean. Both
+`createLiteLock` and `createProLock` take a `paymentToken` address directly and revert
+(`PaymentTokenNotAllowed`) unless it's `address(0)` (native ETH) or on the allow-list. Removing a
+token from the allow-list never affects a lock that already captured it — same non-retroactive
+principle as the old `setUsdcToken`. WETH/other-token support and the per-chain verified address
+table (brief item 7) are not wired in yet — only the allow-list mechanism itself.
+
+### Not built yet (explicit next phases, per the brief's own order of work)
+
+Refunds/cancellation (item 3, including the agreed lifetime-key cooling-off window design —
+see below), referral fees (item 4), hooks (item 5), `grantKeys` improvements — granter role,
+forward-only rule, `grantKeyExtension` (item 8), `contractURI`/royalties (item 9), and the
+remaining section-10 items (recurring renewals, per-key key manager, batch purchase).
+
+**Lifetime-key refund policy, decided 2026-12-03** (resolves the brief's "state the choice" for
+item 3): a lifetime key's term is infinite, so "refund proportional to remaining time" has no
+sensible value to compute. Decision: a per-lock manager-set `lifetimeRefundWindowSeconds`
+(default 0). If the key owner calls `cancelAndRefund` within that window of their purchase
+timestamp, they get `pricePaidForId * (10000 - refundPenaltyBps) / 10000` — no time-proportion
+term, since within the window the key is treated as effectively unused. Outside the window (or
+when the window is 0, i.e. not set), self-service refund on a lifetime key reverts; a manager can
+still use `expireAndRefundFor` at their discretion. Not implemented yet — this is the design
+decision item 3 will build against.
+
+### Slither (per-contract direct-solc workaround, same method as the original verification run)
+
+No new High/Medium findings introduced by any of the above. Both `AlanaLock.sol` and
+`AlanaLockPro.sol` carry the same two pre-existing, already-reviewed patterns Slither's default
+severity mapping calls High/Medium but which are accepted-by-design: `arbitrary-send-eth` on
+`withdraw` (manager-gated via `onlyLockManager`, recipient is an intentional parameter — this is
+the feature, not a bug) and `reentrancy-no-eth` in `grantKeys` (external call via `_safeMint`
+before the expiration-timestamp write, but the whole function is `nonReentrant`, so no reentrant
+call into any guarded function can succeed). One new Pro-specific Medium
+(`uninitialized-local` on `purchase`'s `isNewKey`) was fixed by making the `false` default
+explicit — Solidity already zero-initializes `bool`, so this was a clarity fix, not a functional
+bug. All other High/Medium hits are inside OpenZeppelin's own audited library code (e.g.
+`Math.mulDiv`'s intentional bitwise tricks), not ours.

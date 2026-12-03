@@ -50,6 +50,7 @@ app.get('/api/pages/:chainId/:address', (req, res) => {
     exists: true,
     description: row.description,
     imageUrl: row.image_url,
+    kind: row.kind === 'product' ? 'product' : 'membership',
     updatedAt: row.updated_at,
   })
 })
@@ -61,7 +62,7 @@ app.put('/api/pages/:chainId/:address', async (req, res) => {
   if (!parsed) return
   const { chainId, address } = parsed
 
-  const { description, imageUrl, timestamp, signature } = req.body ?? {}
+  const { description, imageUrl, kind, timestamp, signature } = req.body ?? {}
 
   if (typeof description !== 'string' || description.length > MAX_DESCRIPTION_LENGTH) {
     res.status(400).json({ error: `description must be a string up to ${MAX_DESCRIPTION_LENGTH} characters` })
@@ -73,6 +74,10 @@ app.put('/api/pages/:chainId/:address', async (req, res) => {
   }
   if (imageUrl && !/^https:\/\//.test(imageUrl)) {
     res.status(400).json({ error: 'imageUrl must be an https:// URL' })
+    return
+  }
+  if (kind !== undefined && kind !== 'membership' && kind !== 'product') {
+    res.status(400).json({ error: 'kind must be "membership" or "product"' })
     return
   }
   if (typeof timestamp !== 'number' || typeof signature !== 'string') {
@@ -92,8 +97,9 @@ app.put('/api/pages/:chainId/:address', async (req, res) => {
     return
   }
 
-  upsertPage(chainId, address, description, imageUrl)
-  res.json({ exists: true, description, imageUrl })
+  const resolvedKind = kind ?? getPage(chainId, address)?.kind ?? 'membership'
+  upsertPage(chainId, address, description, imageUrl, resolvedKind)
+  res.json({ exists: true, description, imageUrl, kind: resolvedKind })
 })
 
 // Image upload — gated by the exact same lock-manager signature as publishing (reuses

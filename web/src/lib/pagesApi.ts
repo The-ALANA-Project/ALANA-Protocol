@@ -6,6 +6,7 @@ export type PublishedPage = {
   exists: true
   description: string
   imageUrl: string
+  kind: 'membership' | 'product'
   updatedAt: number
 }
 
@@ -20,6 +21,10 @@ export function buildPublishMessage(chainId: number, lockAddress: Address, times
   ].join('\n')
 }
 
+export function lockPageUrl(chainId: number, address: string): string {
+  return `${window.location.origin}/lock/${chainId}/${address}`
+}
+
 export async function fetchPublishedPage(chainId: number, address: string): Promise<PublishedPage | null> {
   const res = await fetch(`${SERVER_URL}/api/pages/${chainId}/${address}`)
   if (res.status === 404) return null
@@ -30,7 +35,7 @@ export async function fetchPublishedPage(chainId: number, address: string): Prom
 export async function publishPage(
   chainId: number,
   address: string,
-  body: { description: string; imageUrl: string; timestamp: number; signature: string },
+  body: { description: string; imageUrl: string; kind: 'membership' | 'product'; timestamp: number; signature: string },
 ): Promise<PublishedPage> {
   const res = await fetch(`${SERVER_URL}/api/pages/${chainId}/${address}`, {
     method: 'PUT',

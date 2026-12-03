@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+import {ERC721Upgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC721/ERC721Upgradeable.sol";
+import {ERC721EnumerableUpgradeable} from
+    "@openzeppelin/contracts-upgradeable/token/ERC721/extensions/ERC721EnumerableUpgradeable.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+
+/// @title AlanaLockPro
+/// @notice The full-featured membership/product lock for creators who need more than one key per
+///         wallet, enumeration, and (in later phases) refunds, referrals, and hooks. ALANA's own
+///         locks use the leaner `AlanaLock` instead, so they never pay the per-transaction gas
+///         cost of features they don't use — see `DESIGN.md` for why this is a second contract
+///         rather than opt-in flags on one shared implementation.
+/// @dev Deployed as an EIP-1167 minimal proxy clone by AlanaFactory. Items implemented so far:
+///      multiple keys per wallet (`maxKeysPerAddress`) and ERC-721 enumeration. Refunds, referral
+///      fees, hooks, grantKeys improvements, and royalties are tracked as explicit next phases,
+///      not silently deferred — see `DESIGN.md`.
+contract AlanaLockPro is Initializable, ERC721Upgradeable, ERC721EnumerableUpgradeable, ReentrancyGuardTransient {
+    using SafeERC20 for IERC20;
+
+    uint256 public constant LIFETIME = type(uint256).max;
+
+    mapping(address => bool) public isLockManager;
+    address[] public lockManagers;
+    uint256 public keyPrice;
+    uint256 public expirationDuration; // 0 means keys never expire (lifetime membership)
+    uint256 public maxKeys;
+    uint256 public maxKeysPerAddress; // default 1 at creation; never settable below 1
+    bool public transferable;
+    address public paymentToken; // address(0) = native ETH; otherwise an ERC-20 (e.g. USDC)
+    bool public salesPaused;
+    // false (default): burning frees a slot for someone else to buy — right for memberships,
+    // where a seat should reopen when a member leaves. true: burning permanently shrinks
+    // maxKeys by one — right for limited-edition products, where destroying a unit should
+    // shrink the edition, not quietly let a new one take its place.
+    bool public burnReducesSupply;
+
+    string private _baseTokenURI;
+    uint256 private _nextTokenId;
+    string private _lockName;
+    string private _lockSymbol;
+
+    mapping(uint256 => uint256) public keyExpirationTimestampForId;
+
+    event KeyPurchased(address indexed recipient, uint256 indexed tokenId, uint256 pricePaid, uint256 newExpiration);
+    event KeyGranted(address indexed recipient, uint256 indexed tokenId, uint256 newExpiration);
+    event KeyBurned(address indexed owner, uint256 indexed tokenId);
+    event KeyPriceUpdated(uint256 oldPrice, uint256 newPrice);
+    event BaseTokenURIUpdated(string newBaseTokenURI);
+    event LockManagerAdded(address indexed manager);
+    event LockManagerRemoved(address indexed manager);
+    event Withdrawal(address indexed to, address indexed token, uint256 amount);
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+    event SalesPausedUpdated(bool paused);
+    event MaxKeysUpdated(uint256 oldMax, uint256 newMax);
+    event MaxKeysPerAddressUpdated(uint256 oldMax, uint256 newMax);
+    event ExpirationDurationUpdated(uint256 oldDuration, uint256 newDuration);
+    event NameAndSymbolUpdated(string newName, string newSymbol);
+    event BurnReducesSupplyUpdated(bool burnReducesSupply);
+
+    error NotLockManager();
+    error ZeroAddress();
+    error ZeroMaxKeys();
+    error ZeroMaxKeysPerAddress();
+    error NoManagers();
+    error AlreadyManager();
+    error NotAManager();
+    error CannotRemoveLastManager();
+    error PriceMismatch(uint256 expected, uint256 actual);
+    error InsufficientPayment(uint256 expected, uint256 sent);
+    error UnexpectedNativePayment();
+    error LockSoldOut();
+    error ArrayLengthMismatch();
+    error KeysAreNonTransferable();
+    error MaxKeysPerAddressReached();
+    error AlreadyLifetimeMember();
+    error NotKeyOwner();
+    error SalesPaused();
+    error NotOwnerOrApproved();
+    error NewMaxKeysBelowSupply(uint256 requested, uint256 currentSupply);
+
+    modifier onlyLockManager() {
+        if (!isLockManager[msg.sender]) revert NotLockManager();
+        _;
+    }
+
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// @param managers Initial lock managers — at least one is required.
+    /// @param expirationDuration Seconds a purchase adds to a key. Pass 0 for a lifetime
+    ///        membership that never expires.
+    /// @param maxKeysPerAddress How many keys a single wallet may hold on this lock. Must be at
+    ///        least 1. With 1 (the default), purchases behave exactly like `AlanaLock`: buying
+    ///        again extends the existing key instead of minting a new one.
+    /// @param transferable Whether keys may be sent to another address after purchase.
+    /// @param paymentToken address(0) for native ETH, otherwise an ERC-20 token address.
+    struct InitParams {
+        address[] managers;
+        string name;
+        string symbol;
+        uint256 keyPrice;
+        uint256 expirationDuration;
+        uint256 maxKeys;
+        uint256 maxKeysPerAddress;
+        string baseTokenURI;
+        bool transferable;
+        address paymentToken;
+        bool burnReducesSupply;
+    }
+
+    function initialize(InitParams calldata params) external initializer {
+        if (params.managers.length == 0) revert NoManagers();
+        if (params.maxKeys == 0) revert ZeroMaxKeys();
+        if (params.maxKeysPerAddress == 0) revert ZeroMaxKeysPerAddress();
+
+        __ERC721_init(params.name, params.symbol);
+        __ERC721Enumerable_init();
+        _lockName = params.name;
+        _lockSymbol = params.symbol;
+
+        for (uint256 i = 0; i < params.managers.length; i++) {
+            address manager = params.managers[i];
+            if (manager == address(0)) revert ZeroAddress();
+            if (!isLockManager[manager]) {
+                isLockManager[manager] = true;
+                lockManagers.push(manager);
+                emit LockManagerAdded(manager);
+            }
+        }
+
+        keyPrice = params.keyPrice;
+        expirationDuration = params.expirationDuration;
+        maxKeys = params.maxKeys;
+        maxKeysPerAddress = params.maxKeysPerAddress;
+        _baseTokenURI = params.baseTokenURI;
+        transferable = params.transferable;
+        paymentToken = params.paymentToken;
+        burnReducesSupply = params.burnReducesSupply;
+    }
+
+    /// @notice Buy a new key or extend one. `tokenIdToExtend == 0` mints a new key while the
+    ///         caller's wallet is under `maxKeysPerAddress` (or extends their only key, if the
+    ///         limit is 1 and they already hold one — matching `AlanaLock`'s behavior exactly).
+    ///         Once at the limit, pass the specific key to extend.
+    function purchase(address recipient, uint256 tokenIdToExtend, uint256 expectedPrice)
+        external
+        payable
+        nonReentrant
+    {
+        if (salesPaused) revert SalesPaused();
+        if (recipient == address(0)) revert ZeroAddress();
+        if (expectedPrice != keyPrice) revert PriceMismatch(expectedPrice, keyPrice);
+
+        if (paymentToken == address(0)) {
+            if (msg.value != keyPrice) revert InsufficientPayment(keyPrice, msg.value);
+        } else {
+            if (msg.value != 0) revert UnexpectedNativePayment();
+            IERC20(paymentToken).safeTransferFrom(msg.sender, address(this), keyPrice);
+        }
+
+        uint256 tokenId;
+        bool isNewKey = false;
+
+        if (tokenIdToExtend != 0) {
+            if (ownerOf(tokenIdToExtend) != recipient) revert NotKeyOwner();
+            tokenId = tokenIdToExtend;
+        } else if (maxKeysPerAddress == 1 && balanceOf(recipient) == 1) {
+            tokenId = tokenOfOwnerByIndex(recipient, 0);
+        } else {
+            if (balanceOf(recipient) >= maxKeysPerAddress) revert MaxKeysPerAddressReached();
+            if (totalSupply() >= maxKeys) revert LockSoldOut();
+            tokenId = ++_nextTokenId;
+            isNewKey = true;
+        }
+
+        uint256 newExpiration;
+        if (isNewKey) {
+            newExpiration = expirationDuration == 0 ? LIFETIME : block.timestamp + expirationDuration;
+            _safeMint(recipient, tokenId);
+        } else {
+            uint256 currentExpiration = keyExpirationTimestampForId[tokenId];
+            if (currentExpiration == LIFETIME) revert AlreadyLifetimeMember();
+            uint256 base = currentExpiration > block.timestamp ? currentExpiration : block.timestamp;
+            newExpiration = expirationDuration == 0 ? LIFETIME : base + expirationDuration;
+        }
+
+        keyExpirationTimestampForId[tokenId] = newExpiration;
+        emit KeyPurchased(recipient, tokenId, keyPrice, newExpiration);
+    }
+
+    /// @notice Lock-manager-granted keys, free of charge. If a recipient already holds a key,
+    ///         their first one is extended (overwriting its expiration) rather than minting a
+    ///         second — a granter role and a forward-only extension rule for this function are
+    ///         planned as a later phase (brief item 8), not built yet.
+    function grantKeys(address[] calldata recipients, uint256[] calldata expirations)
+        external
+        nonReentrant
+        onlyLockManager
+    {
+        if (recipients.length != expirations.length) revert ArrayLengthMismatch();
+
+        for (uint256 i = 0; i < recipients.length; i++) {
+            address recipient = recipients[i];
+            if (recipient == address(0)) revert ZeroAddress();
+
+            uint256 tokenId;
+            if (balanceOf(recipient) == 0) {
+                if (totalSupply() >= maxKeys) revert LockSoldOut();
+                tokenId = ++_nextTokenId;
+                _safeMint(recipient, tokenId);
+            } else {
+                tokenId = tokenOfOwnerByIndex(recipient, 0);
+            }
+
+            keyExpirationTimestampForId[tokenId] = expirations[i];
+            emit KeyGranted(recipient, tokenId, expirations[i]);
+        }
+    }
+
+    /// @notice True if `account` holds at least one key that hasn't expired.
+    function getHasValidKey(address account) public view returns (bool) {
+        uint256 balance = balanceOf(account);
+        for (uint256 i = 0; i < balance; i++) {
+            uint256 tokenId = tokenOfOwnerByIndex(account, i);
+            if (keyExpirationTimestampForId[tokenId] > block.timestamp) return true;
+        }
+        return false;
+    }
+
+    /// @notice How many keys (expired or not) `account` currently holds.
+    function totalKeys(address account) external view returns (uint256) {
+        return balanceOf(account);
+    }
+
+    function updateKeyPrice(uint256 newPrice) external onlyLockManager {
+        emit KeyPriceUpdated(keyPrice, newPrice);
+        keyPrice = newPrice;
+    }
+
+    function setBaseTokenURI(string calldata uri) external onlyLockManager {
+        _baseTokenURI = uri;
+        emit BaseTokenURIUpdated(uri);
+    }
+
+    function tokenURI(uint256 tokenId) public view override returns (string memory) {
+        _requireOwned(tokenId);
+        return string.concat(_baseTokenURI, Strings.toString(tokenId));
+    }
+
+    function name() public view override returns (string memory) {
+        return _lockName;
+    }
+
+    function symbol() public view override returns (string memory) {
+        return _lockSymbol;
+    }
+
+    function setNameAndSymbol(string calldata newName, string calldata newSymbol) external onlyLockManager {
+        _lockName = newName;
+        _lockSymbol = newSymbol;
+        emit NameAndSymbolUpdated(newName, newSymbol);
+    }
+
+    /// @notice `newMax` can never drop below the keys already issued.
+    function updateMaxKeys(uint256 newMax) external onlyLockManager {
+        uint256 currentSupply = totalSupply();
+        if (newMax < currentSupply) revert NewMaxKeysBelowSupply(newMax, currentSupply);
+        emit MaxKeysUpdated(maxKeys, newMax);
+        maxKeys = newMax;
+    }
+
+    /// @notice Lowering this never revokes keys a wallet already holds above the new limit — it
+    ///         only blocks that wallet from acquiring more until it's back under the cap.
+    function updateMaxKeysPerAddress(uint256 newMax) external onlyLockManager {
+        if (newMax == 0) revert ZeroMaxKeysPerAddress();
+        emit MaxKeysPerAddressUpdated(maxKeysPerAddress, newMax);
+        maxKeysPerAddress = newMax;
+    }
+
+    /// @notice Applies to future purchases/extensions only — every key already issued keeps the
+    ///         expiration it was already given.
+    function updateExpirationDuration(uint256 newDuration) external onlyLockManager {
+        emit ExpirationDurationUpdated(expirationDuration, newDuration);
+        expirationDuration = newDuration;
+    }
+
+    function setSalesPaused(bool paused) external onlyLockManager {
+        salesPaused = paused;
+        emit SalesPausedUpdated(paused);
+    }
+
+    function setBurnReducesSupply(bool value) external onlyLockManager {
+        burnReducesSupply = value;
+        emit BurnReducesSupplyUpdated(value);
+    }
+
+    /// @notice Display-only: marketplaces like OpenSea call `owner()` to show a collection creator.
+    ///         Grants no power — every privileged function here checks `isLockManager`, never this.
+    function owner() external view returns (address) {
+        return lockManagers[0];
+    }
+
+    function isOwner(address account) external view returns (bool) {
+        return lockManagers[0] == account;
+    }
+
+    /// @notice Permanently destroys the caller's own key (or one they're approved for). Pays
+    ///         nothing — a burn is not a refund.
+    function burn(uint256 tokenId) external {
+        address tokenOwner = _requireOwned(tokenId);
+        if (!_isAuthorized(tokenOwner, msg.sender, tokenId)) revert NotOwnerOrApproved();
+
+        delete keyExpirationTimestampForId[tokenId];
+        _burn(tokenId);
+        emit KeyBurned(tokenOwner, tokenId);
+
+        if (burnReducesSupply) {
+            emit MaxKeysUpdated(maxKeys, maxKeys - 1);
+            maxKeys -= 1;
+        }
+    }
+
+    function addLockManager(address newManager) external onlyLockManager {
+        if (newManager == address(0)) revert ZeroAddress();
+        if (isLockManager[newManager]) revert AlreadyManager();
+        isLockManager[newManager] = true;
+        lockManagers.push(newManager);
+        emit LockManagerAdded(newManager);
+    }
+
+    /// @dev Shifts remaining managers down to preserve order, rather than swap-and-pop — `owner()`
+    ///      reads `lockManagers[0]`, and swap-and-pop would silently hand ownership to whichever
+    ///      manager happened to be last in the array when manager 0 is removed.
+    function removeLockManager(address manager) external onlyLockManager {
+        if (!isLockManager[manager]) revert NotAManager();
+        uint256 length = lockManagers.length;
+        if (length == 1) revert CannotRemoveLastManager();
+
+        isLockManager[manager] = false;
+        address previousOwner = lockManagers[0];
+        uint256 removedIndex = length;
+        for (uint256 i = 0; i < length; i++) {
+            if (lockManagers[i] == manager) {
+                removedIndex = i;
+                break;
+            }
+        }
+        for (uint256 i = removedIndex; i < length - 1; i++) {
+            lockManagers[i] = lockManagers[i + 1];
+        }
+        lockManagers.pop();
+        emit LockManagerRemoved(manager);
+
+        if (removedIndex == 0) {
+            emit OwnershipTransferred(previousOwner, lockManagers[0]);
+        }
+    }
+
+    function getLockManagers() external view returns (address[] memory) {
+        return lockManagers;
+    }
+
+    /// @notice Withdraws `amount` of `tokenAddress` (address(0) for native ETH) to `recipient`.
+    ///         `amount == 0` withdraws the full available balance — this also lets a manager
+    ///         recover a stray token sent to the lock by mistake, not just `paymentToken`.
+    function withdraw(address tokenAddress, address payable recipient, uint256 amount)
+        external
+        nonReentrant
+        onlyLockManager
+    {
+        if (recipient == address(0)) revert ZeroAddress();
+
+        if (tokenAddress == address(0)) {
+            uint256 balance = address(this).balance;
+            uint256 toSend = amount == 0 ? balance : amount;
+            if (toSend > balance) toSend = balance;
+            emit Withdrawal(recipient, tokenAddress, toSend);
+            (bool success,) = recipient.call{value: toSend}("");
+            require(success, "withdraw failed");
+        } else {
+            uint256 balance = IERC20(tokenAddress).balanceOf(address(this));
+            uint256 toSend = amount == 0 ? balance : amount;
+            if (toSend > balance) toSend = balance;
+            emit Withdrawal(recipient, tokenAddress, toSend);
+            IERC20(tokenAddress).safeTransfer(recipient, toSend);
+        }
+    }
+
+    function supportsInterface(bytes4 interfaceId)
+        public
+        view
+        override(ERC721Upgradeable, ERC721EnumerableUpgradeable)
+        returns (bool)
+    {
+        return super.supportsInterface(interfaceId);
+    }
+
+    function _increaseBalance(address account, uint128 amount)
+        internal
+        override(ERC721Upgradeable, ERC721EnumerableUpgradeable)
+    {
+        super._increaseBalance(account, amount);
+    }
+
+    /// @dev A transfer must respect the recipient's `maxKeysPerAddress` — checked against their
+    ///      balance before this transfer completes.
+    function _update(address to, uint256 tokenId, address auth)
+        internal
+        override(ERC721Upgradeable, ERC721EnumerableUpgradeable)
+        returns (address)
+    {
+        address from = _ownerOf(tokenId);
+        if (from != address(0) && to != address(0)) {
+            if (!transferable) revert KeysAreNonTransferable();
+            if (balanceOf(to) >= maxKeysPerAddress) revert MaxKeysPerAddressReached();
+        }
+        return super._update(to, tokenId, auth);
+    }
+}

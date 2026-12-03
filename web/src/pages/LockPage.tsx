@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { formatEther, formatUnits, isAddress, zeroAddress, type Address } from 'viem'
+import { formatEther, formatUnits, isAddress, parseEther, parseUnits, zeroAddress, type Address } from 'viem'
 import { useQuery } from '@tanstack/react-query'
 import {
   useAccount,
@@ -12,9 +12,45 @@ import {
   useSwitchChain,
   useWriteContract,
 } from 'wagmi'
-import { ALANA_LOCK_ABI, ERC20_ABI, formatExpiration } from '../lib/contracts'
+import {
+  ALANA_FACTORY_ABI,
+  ALANA_LOCK_ABI,
+  ALANA_LOCK_PRO_ABI,
+  DURATION_UNITS,
+  ERC20_ABI,
+  formatExpiration,
+  type DurationUnit,
+} from '../lib/contracts'
+import { Dropdown } from '../components/Dropdown'
+import { getDeployment } from '../lib/deployments'
 import { getLocalLockMeta } from '../lib/localLocks'
-import { buildPublishMessage, fetchPublishedPage, publishPage, uploadLockImage } from '../lib/pagesApi'
+import { buildPublishMessage, fetchPublishedPage, lockPageUrl, publishPage, uploadLockImage } from '../lib/pagesApi'
+
+const KIND_COPY = {
+  membership: {
+    eyebrow: 'Membership',
+    unitPlural: 'members',
+    heldStatus: (keyLabel: string, expiry: string) => `You're a member${keyLabel} until ${expiry}`,
+    giveUp: 'Give up membership',
+    buyIdle: 'Buy Membership',
+    extendIdle: 'Extend Membership',
+    soldOut: 'This membership is sold out',
+    insufficientFunds: 'buy this membership',
+    wrongNetwork: 'this membership',
+  },
+  product: {
+    eyebrow: 'Product',
+    unitPlural: 'owners',
+    heldStatus: (keyLabel: string, expiry: string) =>
+      expiry === 'No expiration (lifetime membership)' ? `You own this product${keyLabel}` : `You own this product${keyLabel} until ${expiry}`,
+    giveUp: 'Give up this product',
+    buyIdle: 'Buy Product',
+    extendIdle: 'Buy Another',
+    soldOut: 'This product is sold out',
+    insufficientFunds: 'buy this product',
+    wrongNetwork: 'this product',
+  },
+} as const
 
 type Status =
   | { kind: 'idle' }
@@ -52,13 +88,34 @@ export function LockPage() {
 
   const localMeta = getLocalLockMeta(routeChainId, lockAddress)
   const wrongNetwork = isConnected && connectedChainId !== routeChainId
+  const deployment = getDeployment(routeChainId)
 
-  const base = { address: lockAddress, abi: ALANA_LOCK_ABI, chainId: routeChainId } as const
+  // A lock's page works regardless of which tier it was created as (Lite or Pro) or which
+  // browser created it — the tier is read from the factory's own record of which template this
+  // address was cloned from, not assumed or stored locally.
+  const { data: implementationRaw } = useReadContract({
+    address: deployment?.factory,
+    abi: ALANA_FACTORY_ABI,
+    functionName: 'implementationOf',
+    args: [lockAddress],
+    chainId: routeChainId,
+    query: { enabled: Boolean(deployment?.factory) },
+  })
+  const implementation = implementationRaw as Address | undefined
+  const isPro = Boolean(
+    implementation && deployment && implementation.toLowerCase() === deployment.proTemplate.toLowerCase(),
+  )
 
-  const { data: nameRaw } = useReadContract({ ...base, functionName: 'name' })
-  const { data: keyPriceRaw } = useReadContract({ ...base, functionName: 'keyPrice' })
-  const { data: expirationDurationRaw } = useReadContract({ ...base, functionName: 'expirationDuration' })
-  const { data: maxKeysRaw } = useReadContract({ ...base, functionName: 'maxKeys' })
+  const base = { address: lockAddress, abi: isPro ? ALANA_LOCK_PRO_ABI : ALANA_LOCK_ABI, chainId: routeChainId } as const
+
+  const { data: nameRaw, refetch: refetchName } = useReadContract({ ...base, functionName: 'name' })
+  const { data: symbolRaw, refetch: refetchSymbol } = useReadContract({ ...base, functionName: 'symbol' })
+  const { data: keyPriceRaw, refetch: refetchKeyPrice } = useReadContract({ ...base, functionName: 'keyPrice' })
+  const { data: expirationDurationRaw, refetch: refetchExpirationDuration } = useReadContract({
+    ...base,
+    functionName: 'expirationDuration',
+  })
+  const { data: maxKeysRaw, refetch: refetchMaxKeys } = useReadContract({ ...base, functionName: 'maxKeys' })
   const { data: totalSupplyRaw, refetch: refetchTotalSupply } = useReadContract({ ...base, functionName: 'totalSupply' })
   const { data: transferableRaw } = useReadContract({ ...base, functionName: 'transferable' })
   const { data: paymentTokenRaw } = useReadContract({ ...base, functionName: 'paymentToken' })
@@ -69,6 +126,12 @@ export function LockPage() {
     query: { enabled: Boolean(account) },
   })
   const { data: managersRaw, refetch: refetchManagers } = useReadContract({ ...base, functionName: 'getLockManagers' })
+  const { data: salesPausedRaw, refetch: refetchSalesPaused } = useReadContract({ ...base, functionName: 'salesPaused' })
+  const { data: ownerRaw, refetch: refetchOwner } = useReadContract({ ...base, functionName: 'owner' })
+  const { data: burnReducesSupplyRaw, refetch: refetchBurnReducesSupply } = useReadContract({
+    ...base,
+    functionName: 'burnReducesSupply',
+  })
 
   const accountEnabled = { query: { enabled: Boolean(account) } }
   const { data: hasValidKeyRaw, refetch: refetchHasValidKey } = useReadContract({
@@ -77,31 +140,81 @@ export function LockPage() {
     args: [account as Address],
     ...accountEnabled,
   })
-  const { data: expirationTimestampRaw, refetch: refetchExpiration } = useReadContract({
+  // Lite: a single key per wallet, looked up directly. Pro: looked up via enumeration — the UI
+  // shows the wallet's first key, which matches Lite's behavior exactly when maxKeysPerAddress is
+  // the default of 1; wallets holding more than one key just see that first key's status here.
+  const { data: liteExpirationRaw, refetch: refetchLiteExpiration } = useReadContract({
     ...base,
     functionName: 'keyExpirationTimestampFor',
     args: [account as Address],
-    ...accountEnabled,
+    query: { enabled: !isPro && Boolean(account) },
   })
-  const { data: tokenIdRaw, refetch: refetchTokenId } = useReadContract({
+  const { data: liteTokenIdRaw, refetch: refetchLiteTokenId } = useReadContract({
     ...base,
     functionName: 'keyOf',
     args: [account as Address],
-    ...accountEnabled,
+    query: { enabled: !isPro && Boolean(account) },
+  })
+  const { data: totalKeysRaw, refetch: refetchTotalKeys } = useReadContract({
+    ...base,
+    functionName: 'totalKeys',
+    args: [account as Address],
+    query: { enabled: isPro && Boolean(account) },
+  })
+  const totalKeysForAccount = totalKeysRaw as bigint | undefined
+  const { data: proTokenIdRaw, refetch: refetchProTokenId } = useReadContract({
+    ...base,
+    functionName: 'tokenOfOwnerByIndex',
+    args: [account as Address, 0n],
+    query: { enabled: isPro && Boolean(account) && Boolean(totalKeysForAccount && totalKeysForAccount > 0n) },
+  })
+  const { data: proExpirationRaw, refetch: refetchProExpiration } = useReadContract({
+    ...base,
+    functionName: 'keyExpirationTimestampForId',
+    args: [proTokenIdRaw as bigint],
+    query: { enabled: isPro && proTokenIdRaw !== undefined },
+  })
+  const { data: maxKeysPerAddressRaw, refetch: refetchMaxKeysPerAddress } = useReadContract({
+    ...base,
+    functionName: 'maxKeysPerAddress',
+    query: { enabled: isPro },
   })
 
   const name = nameRaw as string | undefined
+  const symbol = symbolRaw as string | undefined
   const keyPrice = keyPriceRaw as bigint | undefined
   const expirationDuration = expirationDurationRaw as bigint | undefined
   const maxKeys = maxKeysRaw as bigint | undefined
   const totalSupply = totalSupplyRaw as bigint | undefined
   const transferable = transferableRaw as boolean | undefined
   const hasValidKey = hasValidKeyRaw as boolean | undefined
-  const expirationTimestamp = expirationTimestampRaw as bigint | undefined
-  const tokenId = tokenIdRaw as bigint | undefined
+  const expirationTimestamp = (isPro ? proExpirationRaw : liteExpirationRaw) as bigint | undefined
+  const tokenId = (isPro ? proTokenIdRaw : liteTokenIdRaw) as bigint | undefined
   const paymentToken = paymentTokenRaw as Address | undefined
   const isManager = Boolean(isManagerRaw)
   const managers = (managersRaw as Address[] | undefined) ?? []
+  const maxKeysPerAddress = maxKeysPerAddressRaw as bigint | undefined
+  const primaryOwner = ownerRaw as Address | undefined
+
+  async function refetchKeyData() {
+    await Promise.all([
+      refetchHasValidKey(),
+      refetchTotalSupply(),
+      refetchMaxKeys(), // burning can shrink maxKeys when burnReducesSupply is on
+      ...(isPro
+        ? [refetchTotalKeys(), refetchProTokenId(), refetchProExpiration()]
+        : [refetchLiteTokenId(), refetchLiteExpiration()]),
+    ])
+  }
+
+  // Covers every manager edit that changes one of the lock's own display fields — without this,
+  // a successful on-chain update (price, supply cap, duration, name) would leave the page showing
+  // stale values until a manual reload.
+  async function refetchLockConfig() {
+    await Promise.all([refetchName(), refetchSymbol(), refetchKeyPrice(), refetchExpirationDuration(), refetchMaxKeys()])
+  }
+  const salesPaused = Boolean(salesPausedRaw)
+  const burnReducesSupply = Boolean(burnReducesSupplyRaw)
 
   const {
     data: published,
@@ -139,6 +252,30 @@ export function LockPage() {
 
   const { data: nativeBalance } = useBalance({ address: account, chainId: routeChainId, query: { enabled: !isErc20 } })
 
+  // What the lock itself currently holds — shown next to "Withdraw" so a manager knows what
+  // they're about to move, instead of pressing "Withdraw all" blind.
+  const { data: lockNativeBalance, refetch: refetchLockNativeBalance } = useBalance({
+    address: lockAddress,
+    chainId: routeChainId,
+    query: { enabled: !isErc20 },
+  })
+  const { data: lockTokenBalanceRaw, refetch: refetchLockTokenBalance } = useReadContract({
+    ...erc20Base,
+    functionName: 'balanceOf',
+    args: [lockAddress],
+    query: { enabled: isErc20 },
+  })
+  const lockBalanceLabel = isErc20
+    ? lockTokenBalanceRaw !== undefined
+      ? `${formatUnits(lockTokenBalanceRaw as bigint, tokenDecimals ?? 6)} ${tokenSymbol ?? 'token'}`
+      : undefined
+    : lockNativeBalance
+      ? `${formatEther(lockNativeBalance.value)} ETH`
+      : undefined
+  async function refetchLockBalance() {
+    await (isErc20 ? refetchLockTokenBalance() : refetchLockNativeBalance())
+  }
+
   const soldOut = Boolean(!hasValidKey && totalSupply !== undefined && maxKeys !== undefined && totalSupply >= maxKeys)
   const insufficientFunds = isErc20
     ? Boolean(tokenBalance !== undefined && keyPrice !== undefined && tokenBalance < keyPrice)
@@ -172,19 +309,19 @@ export function LockPage() {
       setStatus({ kind: 'awaiting-signature', action: 'purchase' })
       const hash = await writeContractAsync({
         address: lockAddress,
-        abi: ALANA_LOCK_ABI,
+        abi: base.abi,
         functionName: 'purchase',
-        args: [account, keyPrice],
+        // Pro's purchase takes an extra tokenIdToExtend arg — 0n mints a new key under the
+        // wallet's limit, or extends its only key if maxKeysPerAddress is 1 (matching Lite).
+        args: isPro ? [account, 0n, keyPrice] : [account, keyPrice],
         value: isErc20 ? 0n : keyPrice,
         chainId: routeChainId,
       })
       setStatus({ kind: 'pending', action: 'purchase', hash })
       await publicClient.waitForTransactionReceipt({ hash })
       await Promise.all([
-        refetchHasValidKey(),
-        refetchExpiration(),
-        refetchTokenId(),
-        refetchTotalSupply(),
+        refetchKeyData(),
+        refetchLockBalance(),
         ...(isErc20 ? [refetchTokenBalance(), refetchAllowance()] : []),
       ])
       setStatus({ kind: 'success' })
@@ -193,7 +330,9 @@ export function LockPage() {
     }
   }
 
-  const title = String(name ?? 'Membership')
+  const kind = published?.kind ?? localMeta?.kind ?? 'membership'
+  const copy = KIND_COPY[kind]
+  const title = String(name ?? (kind === 'product' ? 'Product' : 'Membership'))
   const priceLabel =
     keyPrice === undefined
       ? '—'
@@ -206,17 +345,42 @@ export function LockPage() {
 
   const [publishDescription, setPublishDescription] = useState('')
   const [publishImageUrl, setPublishImageUrl] = useState('')
+  const [publishKind, setPublishKind] = useState<'membership' | 'product'>('membership')
   const [uploadStatus, setUploadStatus] = useState<UploadStatus>({ kind: 'idle' })
   const [publishStatus, setPublishStatus] = useState<PublishStatus>({ kind: 'idle' })
   const [newManagerAddress, setNewManagerAddress] = useState('')
   const [managerStatus, setManagerStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [withdrawRecipient, setWithdrawRecipient] = useState('')
+  const [withdrawTokenOverride, setWithdrawTokenOverride] = useState('')
+  const [withdrawStatus, setWithdrawStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [pauseStatus, setPauseStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [burnReducesSupplyStatus, setBurnReducesSupplyStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [newPrice, setNewPrice] = useState('')
+  const [priceStatus, setPriceStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [burnStatus, setBurnStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [newMaxKeys, setNewMaxKeys] = useState('')
+  const [maxKeysStatus, setMaxKeysStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [newDurationValue, setNewDurationValue] = useState('')
+  const [newDurationUnit, setNewDurationUnit] = useState<DurationUnit>('days')
+  const [newIsLifetime, setNewIsLifetime] = useState(false)
+  const [durationStatus, setDurationStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [newName, setNewName] = useState('')
+  const [newSymbol, setNewSymbol] = useState('')
+  const [renameStatus, setRenameStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [newMaxKeysPerAddress, setNewMaxKeysPerAddress] = useState('')
+  const [maxKeysPerAddressStatus, setMaxKeysPerAddressStatus] = useState<ManagerStatus>({ kind: 'idle' })
 
   useEffect(() => {
     setPublishDescription(published?.description ?? localMeta?.description ?? '')
-    setPublishImageUrl(published?.imageUrl ?? '')
+    // A locally-pasted image link (not a browser-local data: URL from a file upload) is already a
+    // real, publicly-reachable URL — carry it over so the creator isn't asked to set the same
+    // cover image twice.
+    const localImageLink = localMeta?.imageDataUrl && !localMeta.imageDataUrl.startsWith('data:') ? localMeta.imageDataUrl : ''
+    setPublishImageUrl(published?.imageUrl ?? localImageLink)
+    setPublishKind(published?.kind ?? localMeta?.kind ?? 'membership')
     // Only seed once data first arrives — intentionally not reacting to publishDescription itself.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [published, localMeta?.description])
+  }, [published, localMeta?.description, localMeta?.imageDataUrl, localMeta?.kind])
 
   async function handleUploadImage(file: File) {
     try {
@@ -244,6 +408,7 @@ export function LockPage() {
       await publishPage(routeChainId, lockAddress, {
         description: publishDescription,
         imageUrl: publishImageUrl,
+        kind: publishKind,
         timestamp,
         signature,
       })
@@ -260,7 +425,7 @@ export function LockPage() {
       setManagerStatus({ kind: 'awaiting-signature' })
       const hash = await writeContractAsync({
         address: lockAddress,
-        abi: ALANA_LOCK_ABI,
+        abi: base.abi,
         functionName: 'addLockManager',
         args: [newManagerAddress],
         chainId: routeChainId,
@@ -281,26 +446,260 @@ export function LockPage() {
       setManagerStatus({ kind: 'awaiting-signature' })
       const hash = await writeContractAsync({
         address: lockAddress,
-        abi: ALANA_LOCK_ABI,
+        abi: base.abi,
         functionName: 'removeLockManager',
         args: [manager],
         chainId: routeChainId,
       })
       setManagerStatus({ kind: 'pending', hash })
       await publicClient.waitForTransactionReceipt({ hash })
-      await Promise.all([refetchManagers(), refetchIsManager()])
+      await Promise.all([refetchManagers(), refetchIsManager(), refetchOwner()])
       setManagerStatus({ kind: 'idle' })
     } catch (err) {
       setManagerStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Failed to remove manager.' })
     }
   }
 
+  async function handleWithdraw() {
+    const recipient = withdrawRecipient || account
+    if (!recipient || !isAddress(recipient) || !publicClient) return
+    if (withdrawTokenOverride && !isAddress(withdrawTokenOverride)) {
+      setWithdrawStatus({ kind: 'error', message: 'Enter a valid token address to recover, or leave it blank.' })
+      return
+    }
+    try {
+      setWithdrawStatus({ kind: 'awaiting-signature' })
+      const tokenToWithdraw = withdrawTokenOverride || paymentToken || zeroAddress
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'withdraw',
+        args: [tokenToWithdraw, recipient, 0n], // 0 = withdraw the full available balance
+        chainId: routeChainId,
+      })
+      setWithdrawStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchLockBalance()
+      setWithdrawStatus({ kind: 'idle' })
+    } catch (err) {
+      setWithdrawStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Withdrawal failed.' })
+    }
+  }
+
+  async function handleTogglePause() {
+    if (!publicClient) return
+    try {
+      setPauseStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'setSalesPaused',
+        args: [!salesPaused],
+        chainId: routeChainId,
+      })
+      setPauseStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchSalesPaused()
+      setPauseStatus({ kind: 'idle' })
+    } catch (err) {
+      setPauseStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Failed to update sales status.' })
+    }
+  }
+
+  async function handleToggleBurnReducesSupply() {
+    if (!publicClient) return
+    try {
+      setBurnReducesSupplyStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'setBurnReducesSupply',
+        args: [!burnReducesSupply],
+        chainId: routeChainId,
+      })
+      setBurnReducesSupplyStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchBurnReducesSupply()
+      setBurnReducesSupplyStatus({ kind: 'idle' })
+    } catch (err) {
+      setBurnReducesSupplyStatus({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Failed to update burn behavior.',
+      })
+    }
+  }
+
+  async function handleUpdatePrice() {
+    if (!publicClient) return
+    let parsedPrice: bigint
+    try {
+      parsedPrice = isErc20 ? parseUnits(newPrice || '0', tokenDecimals ?? 6) : parseEther(newPrice || '0')
+    } catch {
+      setPriceStatus({ kind: 'error', message: 'Enter a valid price.' })
+      return
+    }
+    try {
+      setPriceStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'updateKeyPrice',
+        args: [parsedPrice],
+        chainId: routeChainId,
+      })
+      setPriceStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchLockConfig()
+      setNewPrice('')
+      setPriceStatus({ kind: 'idle' })
+    } catch (err) {
+      setPriceStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Failed to update price.' })
+    }
+  }
+
+  async function handleUpdateMaxKeys() {
+    if (!publicClient) return
+    const parsed = Number(newMaxKeys)
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      setMaxKeysStatus({ kind: 'error', message: 'Enter a whole number of at least 1.' })
+      return
+    }
+    try {
+      setMaxKeysStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'updateMaxKeys',
+        args: [BigInt(parsed)],
+        chainId: routeChainId,
+      })
+      setMaxKeysStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchLockConfig()
+      setNewMaxKeys('')
+      setMaxKeysStatus({ kind: 'idle' })
+    } catch (err) {
+      setMaxKeysStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Failed to update supply cap.' })
+    }
+  }
+
+  async function handleUpdateExpirationDuration() {
+    if (!publicClient) return
+    const seconds = newIsLifetime ? 0n : BigInt(Number(newDurationValue) || 0) * BigInt(DURATION_UNITS[newDurationUnit])
+    if (!newIsLifetime && (!newDurationValue || Number(newDurationValue) < 1)) {
+      setDurationStatus({ kind: 'error', message: 'Enter a duration of at least 1, or choose lifetime.' })
+      return
+    }
+    try {
+      setDurationStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'updateExpirationDuration',
+        args: [seconds],
+        chainId: routeChainId,
+      })
+      setDurationStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchLockConfig()
+      setNewDurationValue('')
+      setDurationStatus({ kind: 'idle' })
+    } catch (err) {
+      setDurationStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Failed to update duration.' })
+    }
+  }
+
+  async function handleRename() {
+    if (!publicClient || !newName || !newSymbol) return
+    try {
+      setRenameStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'setNameAndSymbol',
+        args: [newName, newSymbol],
+        chainId: routeChainId,
+      })
+      setRenameStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchLockConfig()
+      setNewName('')
+      setNewSymbol('')
+      setRenameStatus({ kind: 'idle' })
+    } catch (err) {
+      setRenameStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Failed to rename.' })
+    }
+  }
+
+  async function handleUpdateMaxKeysPerAddress() {
+    if (!publicClient) return
+    const parsed = Number(newMaxKeysPerAddress)
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      setMaxKeysPerAddressStatus({ kind: 'error', message: 'Enter a whole number of at least 1.' })
+      return
+    }
+    try {
+      setMaxKeysPerAddressStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'updateMaxKeysPerAddress',
+        args: [BigInt(parsed)],
+        chainId: routeChainId,
+      })
+      setMaxKeysPerAddressStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchMaxKeysPerAddress()
+      setNewMaxKeysPerAddress('')
+      setMaxKeysPerAddressStatus({ kind: 'idle' })
+    } catch (err) {
+      setMaxKeysPerAddressStatus({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Failed to update keys-per-wallet limit.',
+      })
+    }
+  }
+
+  async function handleBurn() {
+    if (tokenId === undefined || !publicClient) return
+    try {
+      setBurnStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'burn',
+        args: [tokenId],
+        chainId: routeChainId,
+      })
+      setBurnStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchKeyData()
+      setBurnStatus({ kind: 'idle' })
+    } catch (err) {
+      setBurnStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Failed to give up membership.' })
+    }
+  }
+
   return (
-    <div className="alana-shell">
+    <div className="alana-shell alana-shell-wide">
       {displayImage && <img className="alana-lock-image" src={displayImage} alt="" />}
 
-      <p className="alana-eyebrow">Membership</p>
+      <p className="alana-eyebrow">{copy.eyebrow}</p>
       <h2 style={{ marginBottom: 6 }}>{title}</h2>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+        <span style={{ fontSize: '0.75rem', opacity: 0.55 }}>Lock address:</span>
+        <span style={{ fontFamily: 'var(--alana-font-mono)', fontSize: '0.75rem', opacity: 0.55 }}>
+          {lockAddress}
+        </span>
+        <button
+          type="button"
+          className="alana-link-button"
+          style={{ marginBottom: 0, fontSize: '0.75rem' }}
+          onClick={() => navigator.clipboard.writeText(lockAddress)}
+        >
+          Copy
+        </button>
+      </div>
       {displayDescription && <p style={{ opacity: 0.75, marginTop: 0 }}>{displayDescription}</p>}
       {!displayDescription && (
         <p style={{ opacity: 0.5, fontSize: '0.85rem' }}>
@@ -312,26 +711,44 @@ export function LockPage() {
         <div className="alana-price-row">
           <span className="alana-price">{priceLabel}</span>
           <span className="alana-eyebrow">
-            {expirationDuration === 0n ? 'Lifetime' : expirationDuration !== undefined ? 'Membership' : ''}
+            {expirationDuration === 0n ? 'Lifetime' : expirationDuration !== undefined ? copy.eyebrow : ''}
           </span>
         </div>
         <p style={{ fontSize: '0.85rem', opacity: 0.7, marginTop: 0 }}>
-          {totalSupply !== undefined && maxKeys !== undefined ? `${totalSupply} / ${maxKeys} members` : ''}
+          {totalSupply !== undefined && maxKeys !== undefined ? `${totalSupply} / ${maxKeys} ${copy.unitPlural}` : ''}
           {transferable !== undefined ? ` · ${transferable ? 'transferable' : 'soulbound'}` : ''}
         </p>
 
         {account && hasValidKey && (
-          <div className="alana-status alana-status-success">
-            You're a member{tokenId ? ` (key #${tokenId.toString()})` : ''} until{' '}
-            {expirationTimestamp !== undefined ? formatExpiration(expirationTimestamp) : '…'}
+          <div className="alana-status alana-status-success" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <span>
+              {copy.heldStatus(
+                tokenId ? ` (key #${tokenId.toString()})` : '',
+                expirationTimestamp !== undefined ? formatExpiration(expirationTimestamp) : '…',
+              )}
+            </span>
+            <button
+              type="button"
+              className="alana-link-button"
+              style={{ marginBottom: 0, flexShrink: 0 }}
+              disabled={burnStatus.kind === 'awaiting-signature' || burnStatus.kind === 'pending'}
+              onClick={handleBurn}
+            >
+              {burnStatus.kind === 'awaiting-signature' ? 'Confirm…' : burnStatus.kind === 'pending' ? 'Burning…' : copy.giveUp}
+            </button>
           </div>
+        )}
+        {burnStatus.kind === 'error' && <div className="alana-status alana-status-error">{burnStatus.message}</div>}
+
+        {salesPaused && (
+          <div className="alana-status alana-status-info">New purchases are currently paused by the lock manager.</div>
         )}
 
         {!isConnected && <div className="alana-status alana-status-info">Connect a wallet to continue.</div>}
 
         {wrongNetwork && (
           <div className="alana-status alana-status-info" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span>Wrong network — this membership is on chain {routeChainId}.</span>
+            <span>Wrong network — {copy.wrongNetwork} is on chain {routeChainId}.</span>
             <button className="alana-button alana-button-secondary" style={{ width: 'auto' }} onClick={() => switchChain({ chainId: routeChainId })}>
               Switch
             </button>
@@ -340,18 +757,18 @@ export function LockPage() {
 
         {isConnected && !wrongNetwork && insufficientFunds && (
           <div className="alana-status alana-status-error">
-            Insufficient {isErc20 ? (tokenSymbol ?? 'token') : 'ETH'} balance to buy this membership.
+            Insufficient {isErc20 ? (tokenSymbol ?? 'token') : 'ETH'} balance to {copy.insufficientFunds}.
           </div>
         )}
 
         {isConnected && !wrongNetwork && soldOut && (
-          <div className="alana-status alana-status-error">This membership is sold out.</div>
+          <div className="alana-status alana-status-error">{copy.soldOut}.</div>
         )}
 
         <button
           className="alana-button"
           style={{ marginTop: 16 }}
-          disabled={!isConnected || wrongNetwork || insufficientFunds || soldOut || isBusy || keyPrice === undefined}
+          disabled={!isConnected || wrongNetwork || insufficientFunds || soldOut || salesPaused || isBusy || keyPrice === undefined}
           onClick={needsApproval ? handleApprove : handleBuy}
         >
           {status.kind === 'awaiting-signature'
@@ -363,8 +780,8 @@ export function LockPage() {
               : needsApproval
                 ? `Approve ${tokenSymbol ?? 'token'}`
                 : hasValidKey
-                  ? 'Extend Membership'
-                  : 'Buy Membership'}
+                  ? copy.extendIdle
+                  : copy.buyIdle}
         </button>
 
         {status.kind === 'error' && <div className="alana-status alana-status-error">{status.message}</div>}
@@ -373,48 +790,90 @@ export function LockPage() {
 
       {isManager && (
         <div className="alana-card" style={{ marginTop: 20 }}>
-          <p className="alana-eyebrow" style={{ marginBottom: 10 }}>
-            Public page (visible to anyone, not just you)
+          <p className="alana-eyebrow" style={{ marginBottom: 2 }}>
+            Public page
+          </p>
+          <p style={{ fontSize: '0.8rem', opacity: 0.6, marginTop: 0, marginBottom: 14 }}>
+            This editing panel is only visible to you, the manager — once published, the result
+            below is visible to anyone with the link.
           </p>
 
-          {publishImageUrl && <img className="alana-lock-image" src={publishImageUrl} alt="" />}
-
-          <div className="alana-field">
-            <label htmlFor="publishDescription">Description</label>
-            <textarea
-              id="publishDescription"
-              rows={3}
-              value={publishDescription}
-              onChange={(e) => setPublishDescription(e.target.value)}
-            />
+          <div className="alana-field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 20 }}>
+            <input type="text" readOnly value={lockPageUrl(routeChainId, lockAddress)} style={{ flex: 1 }} />
+            <button
+              type="button"
+              className="alana-button alana-button-secondary"
+              style={{ width: 'auto', flexShrink: 0 }}
+              onClick={() => navigator.clipboard.writeText(lockPageUrl(routeChainId, lockAddress))}
+            >
+              Copy link
+            </button>
           </div>
 
-          <div className="alana-field">
-            <label htmlFor="uploadFile">Upload a cover image (stored via Pinata/IPFS)</label>
-            <input
-              id="uploadFile"
-              type="file"
-              accept="image/*"
-              disabled={uploadStatus.kind === 'signing' || uploadStatus.kind === 'uploading'}
-              onChange={(e) => {
-                const file = e.target.files?.[0]
-                if (file) handleUploadImage(file)
-              }}
-            />
-            {uploadStatus.kind === 'signing' && <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>Confirm signature in wallet…</p>}
-            {uploadStatus.kind === 'uploading' && <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>Uploading…</p>}
-            {uploadStatus.kind === 'error' && <div className="alana-status alana-status-error">{uploadStatus.message}</div>}
-          </div>
+          <div className="alana-form-grid" style={{ marginBottom: 20 }}>
+            <div className="alana-form-col">
+              {publishImageUrl && <img className="alana-lock-image" src={publishImageUrl} alt="" style={{ marginBottom: 14 }} />}
 
-          <div className="alana-field">
-            <label htmlFor="publishImageUrl">Cover image URL (auto-filled after upload, or paste your own)</label>
-            <input
-              id="publishImageUrl"
-              type="text"
-              placeholder="https://…"
-              value={publishImageUrl}
-              onChange={(e) => setPublishImageUrl(e.target.value)}
-            />
+              <div className="alana-field">
+                <label htmlFor="uploadFile">Upload a cover image (stored via Pinata/IPFS)</label>
+                <input
+                  id="uploadFile"
+                  type="file"
+                  accept="image/*"
+                  disabled={uploadStatus.kind === 'signing' || uploadStatus.kind === 'uploading'}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0]
+                    if (file) handleUploadImage(file)
+                  }}
+                />
+                {uploadStatus.kind === 'signing' && <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>Confirm signature in wallet…</p>}
+                {uploadStatus.kind === 'uploading' && <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>Uploading…</p>}
+                {uploadStatus.kind === 'error' && <div className="alana-status alana-status-error">{uploadStatus.message}</div>}
+              </div>
+
+              <div className="alana-field">
+                <label htmlFor="publishImageUrl">
+                  Cover image URL (pre-filled from the image you set when creating this lock, if any
+                  — upload above to replace it)
+                </label>
+                <input
+                  id="publishImageUrl"
+                  type="text"
+                  placeholder="https://…"
+                  value={publishImageUrl}
+                  onChange={(e) => setPublishImageUrl(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="alana-form-col">
+              <div className="alana-field">
+                <label htmlFor="publishKind">This is a</label>
+                <Dropdown
+                  value={publishKind}
+                  onChange={(v) => setPublishKind(v as 'membership' | 'product')}
+                  options={[
+                    { value: 'membership', label: 'Membership' },
+                    { value: 'product', label: 'Product' },
+                  ]}
+                />
+                <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+                  Only affects the language shown on this page (e.g. "members" vs. "owners") —
+                  locks created before this setting existed default to Membership until you set
+                  this once.
+                </p>
+              </div>
+
+              <div className="alana-field" style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
+                <label htmlFor="publishDescription">Description</label>
+                <textarea
+                  id="publishDescription"
+                  style={{ flex: 1, resize: 'vertical', minHeight: 100 }}
+                  value={publishDescription}
+                  onChange={(e) => setPublishDescription(e.target.value)}
+                />
+              </div>
+            </div>
           </div>
 
           <button
@@ -441,12 +900,302 @@ export function LockPage() {
 
       {isManager && (
         <div className="alana-card" style={{ marginTop: 20 }}>
+          <p className="alana-eyebrow" style={{ marginBottom: 2 }}>
+            Manager tools
+          </p>
+          <p style={{ fontSize: '0.8rem', opacity: 0.6, marginTop: 0, marginBottom: 14 }}>
+            Everything below is only visible to you, the manager.
+          </p>
+
+          <p style={{ fontSize: '0.9rem', marginTop: 0, marginBottom: 14 }}>
+            Available to withdraw: <strong>{lockBalanceLabel ?? '…'}</strong>
+          </p>
+
+          <div className="alana-field">
+            <label htmlFor="withdrawRecipient">Withdraw funds to</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="withdrawRecipient"
+                type="text"
+                placeholder={account ?? '0x…'}
+                style={{ flex: 1 }}
+                value={withdrawRecipient}
+                onChange={(e) => setWithdrawRecipient(e.target.value)}
+              />
+              <button
+                type="button"
+                className="alana-button alana-button-secondary"
+                style={{ width: 134, flexShrink: 0 }}
+                disabled={withdrawStatus.kind === 'awaiting-signature' || withdrawStatus.kind === 'pending'}
+                onClick={handleWithdraw}
+              >
+                {withdrawStatus.kind === 'awaiting-signature' ? 'Confirm…' : withdrawStatus.kind === 'pending' ? 'Withdrawing…' : 'Withdraw All'}
+              </button>
+            </div>
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              Sends this lock's entire {isErc20 ? (tokenSymbol ?? 'token') : 'ETH'} balance — leave blank to withdraw
+              to your own connected wallet.
+            </p>
+            <input
+              type="text"
+              placeholder="Recover a different token instead (optional token address)"
+              style={{ marginTop: 8 }}
+              value={withdrawTokenOverride}
+              onChange={(e) => setWithdrawTokenOverride(e.target.value)}
+            />
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              Only needed to recover a token sent to this lock by mistake — leave blank to withdraw this
+              lock's own {isErc20 ? (tokenSymbol ?? 'token') : 'ETH'}.
+            </p>
+            {withdrawStatus.kind === 'error' && <div className="alana-status alana-status-error">{withdrawStatus.message}</div>}
+          </div>
+
+          <div className="alana-divider" />
+
+          <div className="alana-field">
+            <label htmlFor="newPrice">Update price ({isErc20 ? (tokenSymbol ?? 'token') : 'ETH'})</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="newPrice"
+                type="number"
+                min="0"
+                step="any"
+                style={{ flex: 1 }}
+                value={newPrice}
+                onChange={(e) => setNewPrice(e.target.value)}
+              />
+              <button
+                type="button"
+                className="alana-button alana-button-secondary"
+                style={{ width: 134, flexShrink: 0 }}
+                disabled={!newPrice || priceStatus.kind === 'awaiting-signature' || priceStatus.kind === 'pending'}
+                onClick={handleUpdatePrice}
+              >
+                {priceStatus.kind === 'awaiting-signature' ? 'Confirm…' : priceStatus.kind === 'pending' ? 'Updating…' : 'Update'}
+              </button>
+            </div>
+            {priceStatus.kind === 'error' && <div className="alana-status alana-status-error">{priceStatus.message}</div>}
+          </div>
+
+          <div className="alana-divider" />
+
+          <div className="alana-checkbox-row">
+            <input
+              id="salesPaused"
+              type="checkbox"
+              checked={salesPaused}
+              disabled={pauseStatus.kind === 'awaiting-signature' || pauseStatus.kind === 'pending'}
+              onChange={handleTogglePause}
+            />
+            <label htmlFor="salesPaused">Pause new purchases (existing members are never affected)</label>
+          </div>
+          {pauseStatus.kind === 'error' && <div className="alana-status alana-status-error">{pauseStatus.message}</div>}
+
+          <div className="alana-divider" />
+
+          <p className="alana-eyebrow" style={{ marginBottom: 10 }}>
+            Edit lock settings
+          </p>
+
+          <div className="alana-field">
+            <label htmlFor="newMaxKeys">Supply cap (max keys)</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="newMaxKeys"
+                type="number"
+                min="1"
+                step="1"
+                style={{ flex: 1 }}
+                placeholder={maxKeys !== undefined ? maxKeys.toString() : undefined}
+                value={newMaxKeys}
+                onChange={(e) => setNewMaxKeys(e.target.value)}
+              />
+              <button
+                type="button"
+                className="alana-button alana-button-secondary"
+                style={{ width: 134, flexShrink: 0 }}
+                disabled={!newMaxKeys || maxKeysStatus.kind === 'awaiting-signature' || maxKeysStatus.kind === 'pending'}
+                onClick={handleUpdateMaxKeys}
+              >
+                {maxKeysStatus.kind === 'awaiting-signature' ? 'Confirm…' : maxKeysStatus.kind === 'pending' ? 'Updating…' : 'Update'}
+              </button>
+            </div>
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              Requires a transaction, like any on-chain change. Can't be set below the number of keys already issued.
+            </p>
+            {maxKeysStatus.kind === 'error' && <div className="alana-status alana-status-error">{maxKeysStatus.message}</div>}
+
+            <div className="alana-checkbox-row" style={{ marginTop: 10 }}>
+              <input
+                id="burnReducesSupply"
+                type="checkbox"
+                checked={burnReducesSupply}
+                disabled={burnReducesSupplyStatus.kind === 'awaiting-signature' || burnReducesSupplyStatus.kind === 'pending'}
+                onChange={handleToggleBurnReducesSupply}
+              />
+              <label htmlFor="burnReducesSupply">
+                Burning a key permanently shrinks the supply cap (off: the slot reopens for someone else)
+              </label>
+            </div>
+            {burnReducesSupplyStatus.kind === 'error' && (
+              <div className="alana-status alana-status-error">{burnReducesSupplyStatus.message}</div>
+            )}
+          </div>
+
+          <div className="alana-divider" />
+
+          <div className="alana-field">
+            <label htmlFor="newDurationValue">Access duration for new purchases</label>
+            <div className="alana-checkbox-row" style={{ marginBottom: 8 }}>
+              <input
+                id="newIsLifetime"
+                type="checkbox"
+                checked={newIsLifetime}
+                onChange={(e) => setNewIsLifetime(e.target.checked)}
+              />
+              <label htmlFor="newIsLifetime">Lifetime (never expires)</label>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {!newIsLifetime && (
+                <>
+                  <input
+                    id="newDurationValue"
+                    type="number"
+                    min="1"
+                    style={{ flex: 1 }}
+                    value={newDurationValue}
+                    onChange={(e) => setNewDurationValue(e.target.value)}
+                  />
+                  <Dropdown
+                    value={newDurationUnit}
+                    onChange={(v) => setNewDurationUnit(v as DurationUnit)}
+                    style={{ flex: '0 0 130px' }}
+                    options={[
+                      { value: 'minutes', label: 'minutes' },
+                      { value: 'hours', label: 'hours' },
+                      { value: 'days', label: 'days' },
+                    ]}
+                  />
+                </>
+              )}
+              <button
+                type="button"
+                className="alana-button alana-button-secondary"
+                style={{ width: 134, flexShrink: 0 }}
+                disabled={durationStatus.kind === 'awaiting-signature' || durationStatus.kind === 'pending'}
+                onClick={handleUpdateExpirationDuration}
+              >
+                {durationStatus.kind === 'awaiting-signature' ? 'Confirm…' : durationStatus.kind === 'pending' ? 'Updating…' : 'Update'}
+              </button>
+            </div>
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              Only applies to purchases made after this change — members who already joined keep the
+              expiration they were given.
+            </p>
+            {durationStatus.kind === 'error' && <div className="alana-status alana-status-error">{durationStatus.message}</div>}
+          </div>
+
+          <div className="alana-divider" />
+
+          <div className="alana-field">
+            <label htmlFor="newName">Rename</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="newName"
+                type="text"
+                placeholder={name}
+                style={{ flex: 1 }}
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+              />
+              <input
+                type="text"
+                placeholder={symbol}
+                style={{ flex: '0 0 100px' }}
+                value={newSymbol}
+                onChange={(e) => setNewSymbol(e.target.value.toUpperCase())}
+              />
+              <button
+                type="button"
+                className="alana-button alana-button-secondary"
+                style={{ width: 134, flexShrink: 0 }}
+                disabled={!newName || !newSymbol || renameStatus.kind === 'awaiting-signature' || renameStatus.kind === 'pending'}
+                onClick={handleRename}
+              >
+                {renameStatus.kind === 'awaiting-signature' ? 'Confirm…' : renameStatus.kind === 'pending' ? 'Renaming…' : 'Rename'}
+              </button>
+            </div>
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              Changes the name and symbol shown in wallets and marketplaces.
+            </p>
+            {renameStatus.kind === 'error' && <div className="alana-status alana-status-error">{renameStatus.message}</div>}
+          </div>
+
+          {isPro && (
+            <>
+              <div className="alana-divider" />
+              <div className="alana-field">
+                <label htmlFor="newMaxKeysPerAddress">Keys per wallet</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  id="newMaxKeysPerAddress"
+                  type="number"
+                  min="1"
+                  step="1"
+                  style={{ flex: 1 }}
+                  placeholder={maxKeysPerAddress !== undefined ? maxKeysPerAddress.toString() : undefined}
+                  value={newMaxKeysPerAddress}
+                  onChange={(e) => setNewMaxKeysPerAddress(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="alana-button alana-button-secondary"
+                  style={{ width: 134, flexShrink: 0 }}
+                  disabled={
+                    !newMaxKeysPerAddress ||
+                    maxKeysPerAddressStatus.kind === 'awaiting-signature' ||
+                    maxKeysPerAddressStatus.kind === 'pending'
+                  }
+                  onClick={handleUpdateMaxKeysPerAddress}
+                >
+                  {maxKeysPerAddressStatus.kind === 'awaiting-signature'
+                    ? 'Confirm…'
+                    : maxKeysPerAddressStatus.kind === 'pending'
+                      ? 'Updating…'
+                      : 'Update'}
+                </button>
+              </div>
+              <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+                Lowering this never takes away keys a wallet already holds — it only stops that wallet
+                from acquiring more until it's back under the new limit.
+              </p>
+                {maxKeysPerAddressStatus.kind === 'error' && (
+                  <div className="alana-status alana-status-error">{maxKeysPerAddressStatus.message}</div>
+                )}
+              </div>
+            </>
+          )}
+
+          <div className="alana-divider" />
+
           <p className="alana-eyebrow" style={{ marginBottom: 10 }}>
             Lock managers
           </p>
+          <p style={{ fontSize: '0.8rem', opacity: 0.6, marginTop: 0, marginBottom: 14 }}>
+            The first manager in this list is shown as this collection's creator on marketplaces
+            like OpenSea — reordering happens automatically if that manager is removed, the next
+            one in line takes over.
+          </p>
           {managers.map((manager) => (
             <div key={manager} className="alana-wallet-box" style={{ marginBottom: 8, justifyContent: 'space-between' }}>
-              <span style={{ fontSize: '0.85rem' }}>{manager}</span>
+              <span style={{ fontSize: '0.85rem' }}>
+                {manager}
+                {primaryOwner && manager.toLowerCase() === primaryOwner.toLowerCase() && (
+                  <span className="alana-eyebrow" style={{ marginLeft: 8 }}>
+                    Primary (shown as creator)
+                  </span>
+                )}
+              </span>
               <button
                 type="button"
                 className="alana-link-button"
@@ -472,7 +1221,7 @@ export function LockPage() {
               <button
                 type="button"
                 className="alana-button alana-button-secondary"
-                style={{ width: 'auto' }}
+                style={{ width: 134, flexShrink: 0 }}
                 disabled={!isAddress(newManagerAddress) || managerStatus.kind === 'awaiting-signature' || managerStatus.kind === 'pending'}
                 onClick={handleAddManager}
               >
