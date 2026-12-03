@@ -606,3 +606,173 @@ h3 {
 .alana-list-item:hover {
   background: var(--alana-muted);
 }
+
+/* Matches the real homepage's outer wrapper: fills the viewport below the header, hero grows
+   to fill it (flex: 1) with a floor height, footer sits right after — no fixed gap. */
+.alana-landing {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100svh - var(--alana-header-height));
+}
+
+/* ---- Hero (matches the real site's photo-hero pattern, e.g. AboutPage.tsx) ---- */
+
+.alana-hero {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  min-height: 36rem;
+  display: flex;
+  overflow: hidden;
+}
+
+@media (min-width: 640px) {
+  .alana-hero {
+    min-height: 32rem;
+  }
+}
+
+.alana-hero-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+
+.alana-hero-overlay {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right, rgba(38, 36, 36, 0.9), rgba(26, 16, 32, 0.7) 50%, transparent 100%);
+}
+
+.alana-hero-content {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.alana-hero-inner {
+  max-width: var(--alana-container-max);
+  margin: 0 auto;
+  width: 100%;
+  padding: 0 32px;
+}
+
+@media (min-width: 768px) {
+  .alana-hero-inner {
+    padding: 0 64px;
+  }
+}
+
+.alana-hero-text {
+  max-width: 48rem;
+}
+
+.alana-hero-heading {
+  font-size: 2.5rem;
+  font-weight: 500;
+  color: #fff;
+  margin: 0 0 16px;
+  line-height: 1.2;
+}
+
+@media (min-width: 768px) {
+  .alana-hero-heading {
+    font-size: 3.75rem;
+  }
+}
+
+.alana-hero-subtext {
+  font-size: 1.125rem;
+  color: rgba(243, 243, 243, 0.9);
+  margin: 0 0 32px;
+  max-width: 42rem;
+}
+
+@media (min-width: 768px) {
+  .alana-hero-subtext {
+    font-size: 1.25rem;
+  }
+}
+
+/* ---- Footer (matches the real site's Footer.tsx: border-top, header-width container) ---- */
+
+.alana-footer {
+  border-top: 1px solid var(--alana-ink);
+}
+
+.alana-footer-inner {
+  max-width: var(--alana-container-max);
+  margin: 0 auto;
+  padding: 12px 32px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (min-width: 768px) {
+  .alana-footer-inner {
+    padding: 12px 64px;
+  }
+}
+
+.alana-footer-copyright {
+  font-family: var(--alana-font-mono);
+  font-size: 0.8rem;
+  color: var(--alana-ink);
+}
+
+.alana-footer-copyright a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ---- About page (editorial layout, distinct from the form/.alana-card chrome) ---- */
+
+.alana-about-intro {
+  max-width: 42rem;
+}
+
+.alana-about-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 20px;
+  margin: 40px 0;
+}
+
+@media (min-width: 640px) {
+  .alana-about-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.alana-about-card {
+  border: 1px solid var(--alana-border);
+  border-radius: var(--alana-radius);
+  padding: 24px;
+  background: #fff;
+}
+
+.alana-about-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--alana-ink);
+  color: var(--alana-paper);
+  font-family: var(--alana-font-mono);
+  font-size: 0.85rem;
+  margin-bottom: 14px;
+}
+
+.alana-about-highlight {
+  background: var(--alana-accent);
+  border-radius: var(--alana-radius);
+  padding: 24px 28px;
+}

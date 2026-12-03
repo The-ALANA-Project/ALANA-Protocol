@@ -13,8 +13,10 @@ export function NavDrawer({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
   const { disconnect } = useDisconnect()
 
   const navItems: ({ label: string; to: string } | { label: string; href: string })[] = [
-    { label: 'Create a Membership', to: '/' },
-    { label: 'the-alana-project.xyz ↗', href: 'https://the-alana-project.xyz/' },
+    { label: 'Home', to: '/' },
+    { label: 'About', to: '/about' },
+    { label: 'Create Membership', to: '/create-membership' },
+    { label: 'Create Product', to: '/create-product' },
   ]
 
   return (

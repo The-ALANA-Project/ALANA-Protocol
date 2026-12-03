@@ -22,7 +22,47 @@ type Status =
   | { kind: 'pending'; hash: `0x${string}` }
   | { kind: 'error'; message: string }
 
-export function CreateLockForm({ name, onNameChange }: { name: string; onNameChange: (name: string) => void }) {
+type FormKind = 'membership' | 'product'
+
+const COPY: Record<
+  FormKind,
+  {
+    nameLabel: string
+    namePlaceholder: string
+    descriptionLabel: string
+    maxKeysLabel: string
+    submitIdle: string
+    submitPending: string
+  }
+> = {
+  membership: {
+    nameLabel: 'Membership name',
+    namePlaceholder: 'ALANA Membership Pass',
+    descriptionLabel: 'Description (shown on the buy page, stored in this browser only)',
+    maxKeysLabel: 'Max members (supply cap)',
+    submitIdle: 'Create Membership',
+    submitPending: 'Creating…',
+  },
+  product: {
+    nameLabel: 'Product name',
+    namePlaceholder: 'ALANA Product Pass',
+    descriptionLabel: 'Description (shown on the product page, stored in this browser only)',
+    maxKeysLabel: 'Max units (supply cap)',
+    submitIdle: 'Create Product',
+    submitPending: 'Creating…',
+  },
+}
+
+export function CreateLockForm({
+  name,
+  onNameChange,
+  kind = 'membership',
+}: {
+  name: string
+  onNameChange: (name: string) => void
+  kind?: FormKind
+}) {
+  const copy = COPY[kind]
   const connectedChainId = useChainId()
   const { address: account, isConnected } = useAccount()
   const { switchChain } = useSwitchChain()
@@ -43,7 +83,7 @@ export function CreateLockForm({ name, onNameChange }: { name: string; onNameCha
   const [fileInputKey, setFileInputKey] = useState(0)
   const [currency, setCurrency] = useState<Currency>('ETH')
   const [price, setPrice] = useState('0')
-  const [isLifetime, setIsLifetime] = useState(false)
+  const [isLifetime, setIsLifetime] = useState(kind === 'product')
   const [durationValue, setDurationValue] = useState('30')
   const [durationUnit, setDurationUnit] = useState<'minutes' | 'hours' | 'days'>('days')
   const [maxKeys, setMaxKeys] = useState('100')
@@ -216,8 +256,8 @@ export function CreateLockForm({ name, onNameChange }: { name: string; onNameCha
           <ChainSelector value={targetChainId} onChange={setTargetChainId} />
 
           <div className="alana-field">
-            <label htmlFor="name">Membership name</label>
-            <input id="name" type="text" required value={name} onChange={(e) => onNameChange(e.target.value)} placeholder="ALANA Membership Pass" />
+            <label htmlFor="name">{copy.nameLabel}</label>
+            <input id="name" type="text" required value={name} onChange={(e) => onNameChange(e.target.value)} placeholder={copy.namePlaceholder} />
           </div>
 
           <div className="alana-field">
@@ -226,7 +266,7 @@ export function CreateLockForm({ name, onNameChange }: { name: string; onNameCha
           </div>
 
           <div className="alana-field" style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-            <label htmlFor="description">Description (shown on the buy page, stored in this browser only)</label>
+            <label htmlFor="description">{copy.descriptionLabel}</label>
             <textarea
               id="description"
               style={{ flex: 1, resize: 'vertical', minHeight: 0 }}
@@ -276,16 +316,23 @@ export function CreateLockForm({ name, onNameChange }: { name: string; onNameCha
         </div>
 
         <div className="alana-field">
-          <label htmlFor="maxKeys">Max members (supply cap)</label>
+          <label htmlFor="maxKeys">{copy.maxKeysLabel}</label>
           <input id="maxKeys" type="number" min="1" step="1" value={maxKeys} onChange={(e) => setMaxKeys(e.target.value)} />
+          {kind === 'product' && (
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              Products don't expire — once purchased, access is permanent.
+            </p>
+          )}
         </div>
 
-        <div className="alana-checkbox-row">
-          <input id="lifetime" type="checkbox" checked={isLifetime} onChange={(e) => setIsLifetime(e.target.checked)} />
-          <label htmlFor="lifetime">Lifetime membership (never expires)</label>
-        </div>
+        {kind === 'membership' && (
+          <div className="alana-checkbox-row">
+            <input id="lifetime" type="checkbox" checked={isLifetime} onChange={(e) => setIsLifetime(e.target.checked)} />
+            <label htmlFor="lifetime">Lifetime membership (never expires)</label>
+          </div>
+        )}
 
-        {!isLifetime && (
+        {kind === 'membership' && !isLifetime && (
           <div className="alana-field">
             <label htmlFor="duration">Membership duration</label>
             <div style={{ display: 'flex', gap: 8 }}>
@@ -384,8 +431,8 @@ export function CreateLockForm({ name, onNameChange }: { name: string; onNameCha
           : status.kind === 'awaiting-signature'
             ? 'Confirm in wallet…'
             : status.kind === 'pending'
-              ? 'Creating…'
-              : 'Create Membership'}
+              ? copy.submitPending
+              : copy.submitIdle}
       </button>
 
       {status.kind === 'error' && <div className="alana-status alana-status-error">{status.message}</div>}
