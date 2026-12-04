@@ -318,3 +318,37 @@ call into any guarded function can succeed). One new Pro-specific Medium
 explicit — Solidity already zero-initializes `bool`, so this was a clarity fix, not a functional
 bug. All other High/Medium hits are inside OpenZeppelin's own audited library code (e.g.
 `Math.mulDiv`'s intentional bitwise tricks), not ours.
+
+## Mint-history event indexer (built 2026-12-03)
+
+The claim page's "Mint history" section originally read a lock's entire `KeyPurchased`/
+`KeyGranted` log history live via `getLogs({fromBlock: 0n, toBlock: 'latest'})` on every page
+load — fine for a prototype on a local chain with a handful of events, but it re-scans from
+genesis every time, which doesn't scale once a lock has real transaction volume. Stella flagged
+this explicitly rather than letting it stay as a known prototype shortcut: "we have gone far
+beyond prototyping at this point."
+
+**What was built:** `server/src/indexer.ts` — a per-lock incremental sync, not a standalone
+always-running worker process. `index_cursors` stores the last block scanned per
+`(chainId, lockAddress)`; `GET /api/mint-history/:chainId/:address` calls `syncMintEvents` (which
+only reads the delta since that cursor, chunked at 2000 blocks per `eth_getLogs` call to stay
+under typical RPC provider range caps) before reading from the `mint_events` table it populates.
+Concurrent requests for the same never-before-synced lock are deduped via an in-process
+`inFlight` map so they don't race the same block range into the DB.
+
+**Why on-demand sync rather than a background poller:** there's no registry of "every lock that
+exists" to poll proactively (the factory emits `LockCreated`, but nothing currently indexes
+*that*) — a lock only becomes known to this server the first time someone views its claim page,
+same trust/discovery model as the existing pages store. On-demand catch-up on each request
+achieves the same end result (fast reads backed by a persistent index) without needing that
+separate discovery problem solved first.
+
+**Documented simplification, not hidden:** no reorg handling. A block's events are written once
+read and never revisited if a later reorg replaces that block. Acceptable for a local/low-volume
+chain; a real-network version would need to re-scan and reconcile the last few blocks on every
+sync, or track block hashes and detect divergence.
+
+token_id/price_paid are stored as `TEXT` (decimal strings), not `INTEGER` — SQLite's 64-bit
+signed integer could in principle hold most realistic values, but storing as text avoids any
+precision assumption and round-trips through JSON/BigInt cleanly on the frontend side
+(`web/src/lib/pagesApi.ts`'s `fetchMintHistory`).

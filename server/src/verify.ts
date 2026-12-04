@@ -1,5 +1,5 @@
 import { createPublicClient, http, recoverMessageAddress, type Address } from 'viem'
-import { foundry } from 'viem/chains'
+import { rpcUrlFor } from './rpc.js'
 
 const MAX_MESSAGE_AGE_MS = 5 * 60 * 1000 // 5 minutes — bounds signature replay, not a real nonce store
 
@@ -12,13 +12,6 @@ const IS_LOCK_MANAGER_ABI = [
     outputs: [{ name: '', type: 'bool' }],
   },
 ] as const
-
-function rpcUrlFor(chainId: number): string {
-  const fromEnv = process.env[`RPC_URL_${chainId}`]
-  if (fromEnv) return fromEnv
-  if (chainId === foundry.id) return 'http://127.0.0.1:8545'
-  throw new Error(`No RPC_URL_${chainId} configured`)
-}
 
 /// The exact string a lock manager must sign to publish a page. Binds chain, lock address, and a
 /// timestamp (bounds replay) into the signed payload — the same values the handler checks against,

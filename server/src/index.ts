@@ -6,6 +6,7 @@ import { isAddress } from 'viem'
 import { getPage, upsertPage } from './db.js'
 import { verifyPublishRequest } from './verify.js'
 import { pinataConfigured, uploadToPinata } from './pinata.js'
+import { listMintEvents, syncMintEvents } from './indexer.js'
 
 const MAX_DESCRIPTION_LENGTH = 2000
 const MAX_IMAGE_URL_LENGTH = 2000
@@ -148,6 +149,45 @@ app.post<{ chainId: string; address: string }>('/api/pages/:chainId/:address/ima
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Upload failed' })
   }
+})
+
+// Public, unauthenticated read — same reasoning as GET /api/pages: anyone can already read this
+// data straight from the chain, this is just a faster path to it. Syncs (incrementally, via the
+// cursor in index_cursors) before reading, so the response always reflects at-least-recent chain
+// state rather than serving a store that's never been touched for this lock.
+app.get('/api/mint-history/:chainId/:address', async (req, res) => {
+  const parsed = parseChainAndAddress(req, res)
+  if (!parsed) return
+  const { chainId, address } = parsed
+
+  const limit = Math.min(Math.max(Number(req.query.limit ?? 50), 1), 200)
+  const offset = Math.max(Number(req.query.offset ?? 0), 0)
+
+  let sync: Awaited<ReturnType<typeof syncMintEvents>>
+  try {
+    sync = await syncMintEvents(chainId, address)
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to sync from chain' })
+    return
+  }
+
+  const rows = listMintEvents(chainId, address, limit, offset)
+  res.json({
+    events: rows.map((row) => ({
+      transactionHash: row.tx_hash,
+      logIndex: row.log_index,
+      blockNumber: row.block_number,
+      timestamp: row.block_timestamp,
+      recipient: row.recipient,
+      tokenId: row.token_id,
+      pricePaid: row.price_paid,
+      granted: Boolean(row.granted),
+    })),
+    indexedToBlock: sync.indexedToBlock.toString(),
+    // false means this one request hit MAX_CHUNKS_PER_SYNC before reaching the chain tip (a
+    // very long-unsynced lock on a fast chain) — the client can just re-request to continue.
+    caughtUp: sync.caughtUp,
+  })
 })
 
 const port = Number(process.env.PORT ?? 8787)

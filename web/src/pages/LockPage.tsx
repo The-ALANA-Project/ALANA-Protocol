@@ -26,7 +26,7 @@ import { Accordion } from '../components/Accordion'
 import { Dropdown } from '../components/Dropdown'
 import { getDeployment } from '../lib/deployments'
 import { getLocalLockMeta } from '../lib/localLocks'
-import { buildPublishMessage, fetchPublishedPage, lockPageUrl, publishPage, uploadLockImage } from '../lib/pagesApi'
+import { buildPublishMessage, fetchMintHistory, fetchPublishedPage, lockPageUrl, publishPage, uploadLockImage } from '../lib/pagesApi'
 
 function formatDurationSeconds(seconds: bigint): string {
   const s = Number(seconds)
@@ -245,74 +245,12 @@ export function LockPage() {
 
   const isErc20 = Boolean(paymentToken && paymentToken !== zeroAddress)
 
-  // Mint history: read directly from this lock's own event log rather than any off-chain index —
-  // consistent with "the chain is the source of truth" elsewhere in this app. Fine for a
-  // prototype on a local/low-volume chain; a lock with heavy purchase volume on a real network
-  // would want a real indexer instead of a full getLogs scan.
+  // Mint history: backed by the server's incremental event indexer (server/src/indexer.ts)
+  // instead of a live getLogs-from-block-0 scan — that re-read a lock's entire history on every
+  // page load, which doesn't scale once a lock has real transaction volume.
   const { data: mintHistory, refetch: refetchMintHistory } = useQuery({
     queryKey: ['mintHistory', routeChainId, lockAddress],
-    queryFn: async () => {
-      if (!publicClient) return []
-      const [purchasedLogs, grantedLogs] = await Promise.all([
-        publicClient.getLogs({
-          address: lockAddress,
-          event: {
-            type: 'event',
-            name: 'KeyPurchased',
-            inputs: [
-              { name: 'recipient', type: 'address', indexed: true },
-              { name: 'tokenId', type: 'uint256', indexed: true },
-              { name: 'pricePaid', type: 'uint256', indexed: false },
-              { name: 'newExpiration', type: 'uint256', indexed: false },
-            ],
-          },
-          fromBlock: 0n,
-          toBlock: 'latest',
-        }),
-        publicClient.getLogs({
-          address: lockAddress,
-          event: {
-            type: 'event',
-            name: 'KeyGranted',
-            inputs: [
-              { name: 'recipient', type: 'address', indexed: true },
-              { name: 'tokenId', type: 'uint256', indexed: true },
-              { name: 'newExpiration', type: 'uint256', indexed: false },
-            ],
-          },
-          fromBlock: 0n,
-          toBlock: 'latest',
-        }),
-      ])
-
-      const entries = [
-        ...purchasedLogs.map((log) => ({
-          granted: false,
-          recipient: log.args.recipient as Address,
-          tokenId: log.args.tokenId as bigint,
-          pricePaid: log.args.pricePaid as bigint,
-          blockNumber: log.blockNumber!,
-          transactionHash: log.transactionHash!,
-          logIndex: log.logIndex!,
-        })),
-        ...grantedLogs.map((log) => ({
-          granted: true,
-          recipient: log.args.recipient as Address,
-          tokenId: log.args.tokenId as bigint,
-          pricePaid: 0n,
-          blockNumber: log.blockNumber!,
-          transactionHash: log.transactionHash!,
-          logIndex: log.logIndex!,
-        })),
-      ]
-
-      const blocks = await Promise.all(entries.map((e) => publicClient.getBlock({ blockNumber: e.blockNumber })))
-
-      return entries
-        .map((e, i) => ({ ...e, timestamp: blocks[i].timestamp }))
-        .sort((a, b) => (b.blockNumber === a.blockNumber ? b.logIndex - a.logIndex : Number(b.blockNumber - a.blockNumber)))
-    },
-    enabled: Boolean(publicClient),
+    queryFn: () => fetchMintHistory(routeChainId, lockAddress),
   })
 
   // ERC-20 (e.g. USDC) path: read token metadata/balance/allowance. Only enabled once we know

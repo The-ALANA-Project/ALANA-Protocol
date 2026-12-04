@@ -28,6 +28,39 @@ try {
   // column already exists
 }
 
+// Mint-history index (see indexer.ts). token_id/price_paid are stored as decimal-string TEXT,
+// not INTEGER, to carry full uint256 precision without lossy JS-number round-tripping.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS mint_events (
+    chain_id INTEGER NOT NULL,
+    lock_address TEXT NOT NULL,
+    tx_hash TEXT NOT NULL,
+    log_index INTEGER NOT NULL,
+    block_number INTEGER NOT NULL,
+    block_timestamp INTEGER NOT NULL,
+    recipient TEXT NOT NULL,
+    token_id TEXT NOT NULL,
+    price_paid TEXT NOT NULL,
+    granted INTEGER NOT NULL,
+    PRIMARY KEY (chain_id, lock_address, tx_hash, log_index)
+  )
+`)
+db.exec(`
+  CREATE INDEX IF NOT EXISTS mint_events_lookup
+  ON mint_events (chain_id, lock_address, block_number, log_index)
+`)
+
+// Per-lock "how far have we scanned" watermark, so re-syncing a lock only reads new blocks
+// instead of re-scanning from genesis every time (the thing this whole index exists to avoid).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS index_cursors (
+    chain_id INTEGER NOT NULL,
+    lock_address TEXT NOT NULL,
+    last_block INTEGER NOT NULL,
+    PRIMARY KEY (chain_id, lock_address)
+  )
+`)
+
 export type PageRow = {
   chain_id: number
   lock_address: string

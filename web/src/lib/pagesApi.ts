@@ -32,6 +32,36 @@ export async function fetchPublishedPage(chainId: number, address: string): Prom
   return res.json()
 }
 
+export type MintEvent = {
+  transactionHash: string
+  logIndex: number
+  blockNumber: number
+  timestamp: number
+  recipient: Address
+  tokenId: bigint
+  pricePaid: bigint
+  granted: boolean
+}
+
+/// Backed by the server's incremental event indexer (server/src/indexer.ts), not a live
+/// getLogs-from-block-0 scan — see that file for why. tokenId/pricePaid arrive as decimal
+/// strings over JSON (full uint256 values don't fit in a JS number) and get converted here.
+export async function fetchMintHistory(chainId: number, address: string): Promise<MintEvent[]> {
+  const res = await fetch(`${SERVER_URL}/api/mint-history/${chainId}/${address}`)
+  if (!res.ok) throw new Error('Failed to load mint history')
+  const data = await res.json()
+  return (data.events as Array<Record<string, unknown>>).map((e) => ({
+    transactionHash: e.transactionHash as string,
+    logIndex: e.logIndex as number,
+    blockNumber: e.blockNumber as number,
+    timestamp: e.timestamp as number,
+    recipient: e.recipient as Address,
+    tokenId: BigInt(e.tokenId as string),
+    pricePaid: BigInt(e.pricePaid as string),
+    granted: e.granted as boolean,
+  }))
+}
+
 export async function publishPage(
   chainId: number,
   address: string,

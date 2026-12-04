@@ -5,7 +5,8 @@ membership" feature. See `DESIGN.md` (root) for why this exists and why it's sco
 
 ## What it is (and isn't)
 
-- A key-value store (SQLite) mapping `(chainId, lockAddress) → {description, imageUrl}`.
+- A key-value store (SQLite) mapping `(chainId, lockAddress) → {description, imageUrl}`, plus a
+  small mint-history event indexer (see below) — both backing the same claim page.
 - Reads are public and unauthenticated — anyone can view a published page, same as anyone can
   already read a lock's price/supply directly from the chain.
 - Writes require a signed message proving control of that lock's **current** `lockManager`
@@ -54,3 +55,11 @@ Optional env vars:
   `signature` (same signature scheme as `PUT`, so uploading still requires proving control of a
   real lock — keeps this server's Pinata quota from being an open file host). Returns
   `{ imageUrl }` on success, `501` if `PINATA_JWT` isn't configured.
+- `GET /api/mint-history/:chainId/:address?limit=&offset=` → syncs this lock's `KeyPurchased`/
+  `KeyGranted` logs incrementally (see `src/indexer.ts` — a per-lock "last scanned block"
+  watermark in `index_cursors`, not a full re-scan from genesis on every request), then returns
+  `{ events: [{transactionHash, logIndex, blockNumber, timestamp, recipient, tokenId, pricePaid,
+  granted}], indexedToBlock, caughtUp }`, newest first. `caughtUp: false` means this lock was so
+  far behind that one request's catch-up budget (~100k blocks) ran out before reaching the chain
+  tip — re-request to continue. No reorg handling (documented simplification, see `indexer.ts`'s
+  top comment) — fine for a prototype on a local/low-volume chain, not a real network.
