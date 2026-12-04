@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { useParams } from 'react-router-dom'
+import { useParams, useSearchParams } from 'react-router-dom'
 import { formatEther, formatUnits, isAddress, parseEther, parseUnits, zeroAddress, type Address } from 'viem'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -96,6 +96,24 @@ export function LockPage() {
   const lockAddress = params.address as Address
   const routeChainId = Number(params.chainId)
 
+  // Referral capture: a `?ref=0x...` link. Persisted to localStorage (keyed per lock, not
+  // globally) so it survives a wallet-connect redirect/reload between landing on the link and
+  // actually buying — read once on mount, not re-derived from the URL on every render, so the
+  // referral still "sticks" even if the visitor navigates around the page and the query string
+  // falls away.
+  const [searchParams] = useSearchParams()
+  const referralStorageKey = `alana-referrer:${routeChainId}:${lockAddress?.toLowerCase()}`
+  const [referrer] = useState<Address>(() => {
+    const fromUrl = searchParams.get('ref')
+    if (fromUrl && isAddress(fromUrl)) {
+      localStorage.setItem(referralStorageKey, fromUrl)
+      return fromUrl as Address
+    }
+    const stored = localStorage.getItem(referralStorageKey)
+    if (stored && isAddress(stored)) return stored as Address
+    return zeroAddress
+  })
+
   const connectedChainId = useChainId()
   const { address: account, isConnected } = useAccount()
   const { connectors, connect, isPending: isConnectPending } = useConnect()
@@ -159,8 +177,20 @@ export function LockPage() {
     ...base,
     functionName: 'lifetimeRefundWindowSeconds',
   })
+  const { data: defaultReferrerFeeBpsRaw, refetch: refetchDefaultReferrerFeeBps } = useReadContract({
+    ...base,
+    functionName: 'defaultReferrerFeeBps',
+  })
 
   const accountEnabled = { query: { enabled: Boolean(account) } }
+  // Anyone's own accrued referral earnings on this lock — not manager-gated, since any connected
+  // wallet could be a referrer (they don't need to be a manager to have shared a referral link).
+  const { data: referrerBalanceRaw, refetch: refetchReferrerBalance } = useReadContract({
+    ...base,
+    functionName: 'referrerBalance',
+    args: [account as Address],
+    ...accountEnabled,
+  })
   const { data: hasValidKeyRaw, refetch: refetchHasValidKey } = useReadContract({
     ...base,
     functionName: 'getHasValidKey',
@@ -224,6 +254,8 @@ export function LockPage() {
   const primaryOwner = ownerRaw as Address | undefined
   const refundPenaltyBps = refundPenaltyBpsRaw as bigint | undefined
   const lifetimeRefundWindowSeconds = lifetimeRefundWindowSecondsRaw as bigint | undefined
+  const defaultReferrerFeeBps = defaultReferrerFeeBpsRaw as bigint | undefined
+  const referrerBalance = referrerBalanceRaw as bigint | undefined
 
   // Lets the member see the exact amount (or why it's 0) before committing to a cancelAndRefund
   // transaction, instead of a contract revert being the first feedback.
@@ -364,7 +396,8 @@ export function LockPage() {
         functionName: 'purchase',
         // Pro's purchase takes an extra tokenIdToExtend arg — 0n mints a new key under the
         // wallet's limit, or extends its only key if maxKeysPerAddress is 1 (matching Lite).
-        args: isPro ? [account, 0n, keyPrice] : [account, keyPrice],
+        // referrer is whatever `?ref=` link (if any) brought this visitor here; zeroAddress if none.
+        args: isPro ? [account, 0n, keyPrice, referrer] : [account, keyPrice, referrer],
         value: isErc20 ? 0n : keyPrice,
         chainId: routeChainId,
       })
@@ -428,6 +461,9 @@ export function LockPage() {
   const [newLifetimeRefundWindowDays, setNewLifetimeRefundWindowDays] = useState('')
   const [lifetimeRefundWindowStatus, setLifetimeRefundWindowStatus] = useState<ManagerStatus>({ kind: 'idle' })
   const [cancelRefundStatus, setCancelRefundStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [newDefaultReferrerFeePercent, setNewDefaultReferrerFeePercent] = useState('')
+  const [defaultReferrerFeeStatus, setDefaultReferrerFeeStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [withdrawReferrerFeesStatus, setWithdrawReferrerFeesStatus] = useState<ManagerStatus>({ kind: 'idle' })
 
   useEffect(() => {
     setPublishDescription(published?.description ?? localMeta?.description ?? '')
@@ -797,6 +833,58 @@ export function LockPage() {
     }
   }
 
+  async function handleUpdateDefaultReferrerFee() {
+    if (!publicClient) return
+    const percent = Number(newDefaultReferrerFeePercent)
+    if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+      setDefaultReferrerFeeStatus({ kind: 'error', message: 'Enter a percentage between 0 and 100.' })
+      return
+    }
+    try {
+      setDefaultReferrerFeeStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'setDefaultReferrerFeeBps',
+        args: [BigInt(Math.round(percent * 100))],
+        chainId: routeChainId,
+      })
+      setDefaultReferrerFeeStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchDefaultReferrerFeeBps()
+      setNewDefaultReferrerFeePercent('')
+      setDefaultReferrerFeeStatus({ kind: 'idle' })
+    } catch (err) {
+      setDefaultReferrerFeeStatus({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Failed to update default referral fee.',
+      })
+    }
+  }
+
+  async function handleWithdrawReferrerFees() {
+    if (!publicClient) return
+    try {
+      setWithdrawReferrerFeesStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'withdrawReferrerFees',
+        args: [],
+        chainId: routeChainId,
+      })
+      setWithdrawReferrerFeesStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchReferrerBalance()
+      setWithdrawReferrerFeesStatus({ kind: 'idle' })
+    } catch (err) {
+      setWithdrawReferrerFeesStatus({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Failed to withdraw referral earnings.',
+      })
+    }
+  }
+
   async function handleBurn() {
     if (tokenId === undefined || !publicClient) return
     try {
@@ -1022,6 +1110,42 @@ export function LockPage() {
               </button>
               {burnStatus.kind === 'error' && <div className="alana-status alana-status-error">{burnStatus.message}</div>}
             </>
+          )}
+
+          {isConnected && account && (
+            <div style={{ marginTop: 24 }}>
+              <p className="alana-section-label">Referral link</p>
+              <p style={{ fontSize: '0.85rem', opacity: 0.7, margin: '0 0 8px', wordBreak: 'break-all' }}>
+                {`${lockPageUrl(routeChainId, lockAddress)}?ref=${account}`}
+              </p>
+              {referrerBalance !== undefined && referrerBalance > 0n && (
+                <>
+                  <p style={{ fontSize: '0.85rem', margin: '0 0 8px' }}>
+                    You've earned{' '}
+                    {isErc20 ? formatUnits(referrerBalance, tokenDecimals ?? 6) : formatEther(referrerBalance)}{' '}
+                    {isErc20 ? (tokenSymbol ?? 'token') : 'ETH'} in referral fees on this lock.
+                  </p>
+                  <button
+                    type="button"
+                    className="alana-link-button"
+                    style={{ marginBottom: 0 }}
+                    disabled={
+                      withdrawReferrerFeesStatus.kind === 'awaiting-signature' || withdrawReferrerFeesStatus.kind === 'pending'
+                    }
+                    onClick={handleWithdrawReferrerFees}
+                  >
+                    {withdrawReferrerFeesStatus.kind === 'awaiting-signature'
+                      ? 'Confirm…'
+                      : withdrawReferrerFeesStatus.kind === 'pending'
+                        ? 'Withdrawing…'
+                        : 'Withdraw referral earnings'}
+                  </button>
+                  {withdrawReferrerFeesStatus.kind === 'error' && (
+                    <div className="alana-status alana-status-error">{withdrawReferrerFeesStatus.message}</div>
+                  )}
+                </>
+              )}
+            </div>
           )}
 
           <p className="alana-section-label" style={{ marginTop: 24 }}>
@@ -1532,6 +1656,55 @@ export function LockPage() {
                 <div className="alana-status alana-status-error">{lifetimeRefundWindowStatus.message}</div>
               )}
             </div>
+          </div>
+
+          <div className="alana-divider" />
+
+          <p className="alana-eyebrow" style={{ marginBottom: 10 }}>
+            Referral program
+          </p>
+
+          <div className="alana-field">
+            <label htmlFor="newDefaultReferrerFeePercent">Default referral fee (%)</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="newDefaultReferrerFeePercent"
+                type="number"
+                min="0"
+                max="100"
+                step="any"
+                style={{ flex: 1 }}
+                placeholder={defaultReferrerFeeBps !== undefined ? (Number(defaultReferrerFeeBps) / 100).toString() : undefined}
+                value={newDefaultReferrerFeePercent}
+                onChange={(e) => setNewDefaultReferrerFeePercent(e.target.value)}
+              />
+              <button
+                type="button"
+                className="alana-button alana-button-secondary"
+                style={{ width: 134, flexShrink: 0 }}
+                disabled={
+                  !newDefaultReferrerFeePercent ||
+                  defaultReferrerFeeStatus.kind === 'awaiting-signature' ||
+                  defaultReferrerFeeStatus.kind === 'pending'
+                }
+                onClick={handleUpdateDefaultReferrerFee}
+              >
+                {defaultReferrerFeeStatus.kind === 'awaiting-signature'
+                  ? 'Confirm…'
+                  : defaultReferrerFeeStatus.kind === 'pending'
+                    ? 'Updating…'
+                    : 'Update'}
+              </button>
+            </div>
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              Paid out of this lock's own proceeds, never added to what the buyer pays — anyone who shares their
+              own link (shown to each connected wallet under "Referral link" below) earns this rate on purchases
+              it brings in. Negotiate a different rate for a specific referrer with{' '}
+              <code>setReferrerFeeBps</code> directly for now — no table UI for custom overrides yet.
+            </p>
+            {defaultReferrerFeeStatus.kind === 'error' && (
+              <div className="alana-status alana-status-error">{defaultReferrerFeeStatus.message}</div>
+            )}
           </div>
 
           <div className="alana-divider" />

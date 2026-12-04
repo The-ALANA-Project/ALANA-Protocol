@@ -412,3 +412,49 @@ already-accepted `supportsInterface`/`_increaseBalance` override boilerplate on 
 address-table part of item 7, `grantKeys` granter-role/forward-only-rule/`grantKeyExtension`
 (item 8), `contractURI`/royalties (item 9), and the remaining item 10 pieces (recurring renewals,
 per-key key manager, batch purchase) — still tracked as explicit next phases.
+
+## Referral fees (brief item 4, built 2026-12-04)
+
+Added identically to both `AlanaLock` and `AlanaLockPro`. Design decisions, since the brief only
+says "referrals" without specifying a mechanism:
+
+- **`purchase()` gained a `referrer` parameter** (breaking signature change, same as `AlanaLockPro`
+  already having a different signature from `AlanaLock` for `tokenIdToExtend`) — `address(0)` means
+  no referrer. The fee comes **out of the lock's own proceeds, never added on top**: the buyer
+  still pays exactly `keyPrice` either way, so `msg.value`/`transferFrom` logic is unchanged —
+  only bookkeeping on what the lock nets back is affected.
+- **Default rate + per-referrer overrides** (`defaultReferrerFeeBps` + `referrerFeeBpsOverride` /
+  `hasReferrerFeeOverride`), mirroring how real affiliate programs work: a baseline rate for anyone,
+  negotiated rates for specific partners. The override needs its own `bool` flag rather than
+  treating `0` as "no override" — a manager explicitly zeroing one referrer's rate (e.g. to cut off
+  a bad-faith one) must stick, not silently fall back to the default.
+- **Pull, not push.** Fees accrue in `referrerBalance[referrer]` at purchase time; the referrer
+  calls `withdrawReferrerFees()` themselves to claim. Deliberately *not* paid out directly during
+  `purchase()`: the existing push patterns elsewhere in these contracts (`withdraw`,
+  `cancelAndRefund`) are all safe to push because the recipient is always the caller themselves or
+  a manager's own deliberate choice — but a referrer is chosen by the **buyer**, so a broken or
+  malicious referrer contract that reverts on receiving ETH could otherwise brick *other buyers'*
+  purchases just by being named as the referrer. Pull avoids that entirely: a bad referrer address
+  can only ever fail its own withdrawal.
+- **`withdraw()` now excludes `referrerReserve`** from what a manager can take, when withdrawing in
+  the lock's own `paymentToken` specifically (a stray different token is unaffected) — same
+  anti-footgun as refunds (`SECURITY-FINDINGS.md` row 13), just enforced by capping the available
+  balance rather than reverting, consistent with `withdraw()`'s existing cap-not-revert behavior.
+- **Self-referral (`referrer == recipient`) silently accrues no fee** rather than reverting the
+  purchase — friendlier than blocking someone who happens to use their own link by accident.
+
+**Gas:** `purchase()` with no referrer is unchanged (215533 gas) — the `referrer != address(0)`
+check short-circuits cheaply. With a referrer and a nonzero fee rate: 266573 gas (two new non-zero
+SSTOREs for `referrerBalance`/`referrerReserve`, plus the new event). `withdrawReferrerFees`:
+21605 gas.
+
+**Slither:** no new distinct findings — `_payOut` (the shared refund/referral-payout helper) picks
+up its own `arbitrary-send-eth` flag now that `withdrawReferrerFees` is a second caller, but it's
+the same already-accepted pattern as `withdraw` (see `SECURITY-FINDINGS.md` row 12, extended).
+Coverage: 98.00%/95.56%/84.88%/100% (lines/statements/branches/funcs) on `AlanaLock.sol`,
+95.08%/91.93%/77.66%/94.87% on `AlanaLockPro.sol`.
+
+**Not built as part of this pass:** no dedicated frontend UI for setting *per-referrer* override
+rates (the contract function exists; only the lock-wide default rate has a settings field) — a
+manager who wants a custom rate for a specific partner needs to call `setReferrerFeeBps` directly
+for now, same kind of scope boundary already drawn elsewhere (e.g. item 7's WETH address table).

@@ -17,13 +17,13 @@ contract MaliciousPurchaseReentrant is IERC721Receiver {
     }
 
     function attack() external payable {
-        lock.purchase{value: msg.value}(address(this), lock.keyPrice());
+        lock.purchase{value: msg.value}(address(this), lock.keyPrice(), address(0));
     }
 
     function onERC721Received(address, address, uint256, bytes calldata) external returns (bytes4) {
         if (!reentered) {
             reentered = true;
-            try lock.purchase{value: lock.keyPrice()}(address(this), lock.keyPrice()) {
+            try lock.purchase{value: lock.keyPrice()}(address(this), lock.keyPrice(), address(0)) {
                 reentryReverted = false;
             } catch {
                 reentryReverted = true;
@@ -74,13 +74,13 @@ contract MaliciousPurchaseReentrantPro is IERC721Receiver {
     }
 
     function attack() external payable {
-        lock.purchase{value: msg.value}(address(this), 0, lock.keyPrice());
+        lock.purchase{value: msg.value}(address(this), 0, lock.keyPrice(), address(0));
     }
 
     function onERC721Received(address, address, uint256, bytes calldata) external returns (bytes4) {
         if (!reentered) {
             reentered = true;
-            try lock.purchase{value: lock.keyPrice()}(address(this), 0, lock.keyPrice()) {
+            try lock.purchase{value: lock.keyPrice()}(address(this), 0, lock.keyPrice(), address(0)) {
                 reentryReverted = false;
             } catch {
                 reentryReverted = true;
@@ -107,7 +107,7 @@ contract MaliciousRefundReentrant is IERC721Receiver {
     }
 
     function buy() external payable {
-        lock.purchase{value: msg.value}(address(this), lock.keyPrice());
+        lock.purchase{value: msg.value}(address(this), lock.keyPrice(), address(0));
     }
 
     function cancel(uint256 tokenId) external {
@@ -121,7 +121,7 @@ contract MaliciousRefundReentrant is IERC721Receiver {
     receive() external payable {
         if (!reentered) {
             reentered = true;
-            try lock.purchase{value: lock.keyPrice()}(address(this), lock.keyPrice()) {
+            try lock.purchase{value: lock.keyPrice()}(address(this), lock.keyPrice(), address(0)) {
                 reentryReverted = false;
             } catch {
                 reentryReverted = true;
@@ -141,7 +141,7 @@ contract MaliciousRefundReentrantPro is IERC721Receiver {
     }
 
     function buy() external payable {
-        lock.purchase{value: msg.value}(address(this), 0, lock.keyPrice());
+        lock.purchase{value: msg.value}(address(this), 0, lock.keyPrice(), address(0));
     }
 
     function cancel(uint256 tokenId) external {
@@ -155,7 +155,7 @@ contract MaliciousRefundReentrantPro is IERC721Receiver {
     receive() external payable {
         if (!reentered) {
             reentered = true;
-            try lock.purchase{value: lock.keyPrice()}(address(this), 0, lock.keyPrice()) {
+            try lock.purchase{value: lock.keyPrice()}(address(this), 0, lock.keyPrice(), address(0)) {
                 reentryReverted = false;
             } catch {
                 reentryReverted = true;

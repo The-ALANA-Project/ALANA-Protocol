@@ -44,6 +44,18 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     // of the purchase that made it a lifetime key. 0 (default) disables self-service refund for
     // lifetime keys entirely — a manager can still use expireAndRefundFor at their discretion.
     uint256 public lifetimeRefundWindowSeconds;
+    // Referral fees (bps of keyPrice, paid out of the lock's own proceeds — the buyer still pays
+    // exactly keyPrice). defaultReferrerFeeBps applies to any referrer without its own override;
+    // referrerFeeBpsOverride/hasReferrerFeeOverride let a manager negotiate a different rate with
+    // a specific partner (including 0, which needs the bool to distinguish from "no override").
+    uint256 public defaultReferrerFeeBps;
+    mapping(address => uint256) public referrerFeeBpsOverride;
+    mapping(address => bool) public hasReferrerFeeOverride;
+    // Accrued, not paid at purchase time — see cancelAndRefund-adjacent docs on withdrawReferrerFees
+    // for why this is pull, not push. referrerReserve is the running total owed across all
+    // referrers, so withdraw() can keep a manager from draining funds referrers haven't claimed yet.
+    mapping(address => uint256) public referrerBalance;
+    uint256 public referrerReserve;
 
     string private _baseTokenURI;
     uint256 private _nextTokenId;
@@ -78,6 +90,10 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     event ManagerRefunded(address indexed owner, uint256 indexed tokenId, uint256 refundAmount);
     event RefundPenaltyUpdated(uint256 oldBps, uint256 newBps);
     event LifetimeRefundWindowUpdated(uint256 oldSeconds, uint256 newSeconds);
+    event ReferrerFeeAccrued(address indexed referrer, address indexed recipient, uint256 amount);
+    event ReferrerFeeWithdrawn(address indexed referrer, uint256 amount);
+    event DefaultReferrerFeeUpdated(uint256 oldBps, uint256 newBps);
+    event ReferrerFeeOverrideUpdated(address indexed referrer, uint256 bps);
 
     error NotLockManager();
     error ZeroAddress();
@@ -102,6 +118,7 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     error KeyAlreadyExpired();
     error InsufficientLockBalance(uint256 required, uint256 available);
     error InvalidBps(uint256 value);
+    error NoReferrerBalance();
 
     modifier onlyLockManager() {
         if (!isLockManager[msg.sender]) revert NotLockManager();
@@ -165,7 +182,11 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     ///         rather than accepting or silently keeping an overpayment. Pays in native ETH if
     ///         `paymentToken == address(0)`, otherwise pulls `keyPrice` of `paymentToken` from
     ///         the caller via `transferFrom` — the caller must have approved this lock first.
-    function purchase(address recipient, uint256 expectedPrice) external payable nonReentrant {
+    /// @param referrer Pass `address(0)` for no referrer. The buyer still pays exactly `keyPrice`
+    ///        either way — a referral fee comes out of the lock's own proceeds, it's never added
+    ///        on top. `referrer == recipient` (self-referral) is silently treated as no referrer
+    ///        rather than reverting the purchase over it.
+    function purchase(address recipient, uint256 expectedPrice, address referrer) external payable nonReentrant {
         if (salesPaused) revert SalesPaused();
         if (recipient == address(0)) revert ZeroAddress();
         if (expectedPrice != keyPrice) revert PriceMismatch(expectedPrice, keyPrice);
@@ -175,6 +196,15 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
         } else {
             if (msg.value != 0) revert UnexpectedNativePayment();
             IERC20(paymentToken).safeTransferFrom(msg.sender, address(this), keyPrice);
+        }
+
+        if (referrer != address(0) && referrer != recipient) {
+            uint256 fee = (keyPrice * referrerFeeBpsFor(referrer)) / 10000;
+            if (fee > 0) {
+                referrerBalance[referrer] += fee;
+                referrerReserve += fee;
+                emit ReferrerFeeAccrued(referrer, recipient, fee);
+            }
         }
 
         uint256 tokenId = keyOf[recipient];
@@ -348,6 +378,43 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
         return ((grossRefund * (10000 - refundPenaltyBps)) / 10000, true);
     }
 
+    /// @notice The fee rate `referrer` earns, in bps of `keyPrice` — their own negotiated
+    ///         override if one has been set, otherwise the lock's default rate.
+    function referrerFeeBpsFor(address referrer) public view returns (uint256) {
+        if (hasReferrerFeeOverride[referrer]) return referrerFeeBpsOverride[referrer];
+        return defaultReferrerFeeBps;
+    }
+
+    function setDefaultReferrerFeeBps(uint256 bps) external onlyLockManager {
+        if (bps > 10000) revert InvalidBps(bps);
+        emit DefaultReferrerFeeUpdated(defaultReferrerFeeBps, bps);
+        defaultReferrerFeeBps = bps;
+    }
+
+    /// @notice Negotiate a specific rate for one referrer (e.g. a larger partner), overriding
+    ///         `defaultReferrerFeeBps` for them specifically — including down to 0, which is why
+    ///         this needs `hasReferrerFeeOverride` rather than just treating `0` as "no override".
+    function setReferrerFeeBps(address referrer, uint256 bps) external onlyLockManager {
+        if (referrer == address(0)) revert ZeroAddress();
+        if (bps > 10000) revert InvalidBps(bps);
+        hasReferrerFeeOverride[referrer] = true;
+        referrerFeeBpsOverride[referrer] = bps;
+        emit ReferrerFeeOverrideUpdated(referrer, bps);
+    }
+
+    /// @notice Pays the caller their own accrued referral fees. Pull, not push: fees are credited
+    ///         to `referrerBalance` at purchase time (see `purchase`) rather than paid out
+    ///         immediately, so a broken or malicious referrer contract can only ever block its own
+    ///         withdrawal, never brick someone else's purchase that happens to reference it.
+    function withdrawReferrerFees() external nonReentrant {
+        uint256 amount = referrerBalance[msg.sender];
+        if (amount == 0) revert NoReferrerBalance();
+        referrerBalance[msg.sender] = 0;
+        referrerReserve -= amount;
+        _payOut(payable(msg.sender), amount);
+        emit ReferrerFeeWithdrawn(msg.sender, amount);
+    }
+
     /// @notice Self-service cancel: burns the caller's key and refunds part of what they paid for
     ///         its current term, prorated by how much of that term remains (minus
     ///         `refundPenaltyBps`). A lifetime key has no "time remaining" to prorate, so it uses
@@ -474,6 +541,11 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     /// @notice Withdraws `amount` of `tokenAddress` (address(0) for native ETH) to `recipient`.
     ///         `amount == 0` withdraws the full available balance — this also lets a manager
     ///         recover a stray token sent to the lock by mistake, not just `paymentToken`.
+    ///         When `tokenAddress == paymentToken`, "available" excludes `referrerReserve` — the
+    ///         balance accrued but not yet claimed via `withdrawReferrerFees` — so a manager can
+    ///         never drain funds a referrer is owed (same anti-footgun as `cancelAndRefund`'s
+    ///         `InsufficientLockBalance` check, just enforced by capping here instead of reverting,
+    ///         consistent with how this function already caps rather than reverts on overdraw).
     function withdraw(address tokenAddress, address payable recipient, uint256 amount)
         external
         nonReentrant
@@ -483,6 +555,9 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
 
         if (tokenAddress == address(0)) {
             uint256 balance = address(this).balance;
+            if (tokenAddress == paymentToken) {
+                balance = balance > referrerReserve ? balance - referrerReserve : 0;
+            }
             uint256 toSend = amount == 0 ? balance : amount;
             if (toSend > balance) toSend = balance;
             emit Withdrawal(recipient, tokenAddress, toSend);
@@ -490,6 +565,9 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
             require(success, "withdraw failed");
         } else {
             uint256 balance = IERC20(tokenAddress).balanceOf(address(this));
+            if (tokenAddress == paymentToken) {
+                balance = balance > referrerReserve ? balance - referrerReserve : 0;
+            }
             uint256 toSend = amount == 0 ? balance : amount;
             if (toSend > balance) toSend = balance;
             emit Withdrawal(recipient, tokenAddress, toSend);

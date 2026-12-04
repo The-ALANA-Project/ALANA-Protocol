@@ -117,13 +117,13 @@ contract AlanaLockProTest is Test {
 
     function test_DefaultLockBehavesExactlyAsBefore() public {
         vm.startPrank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         assertEq(lock.totalKeys(alice), 1);
         assertTrue(lock.getHasValidKey(alice));
         uint256 firstExpiration = lock.keyExpirationTimestampForId(lock.tokenOfOwnerByIndex(alice, 0));
 
         // Buying again (tokenIdToExtend = 0) extends the existing key instead of minting a second.
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         vm.stopPrank();
 
         assertEq(lock.totalKeys(alice), 1, "default lock must never mint a second key");
@@ -135,20 +135,20 @@ contract AlanaLockProTest is Test {
 
     function test_LockWithLimitThreeMintsThreeKeysThenReverts() public {
         vm.startPrank(alice);
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         assertEq(multiKeyLock.totalKeys(alice), 3);
 
         vm.expectRevert(AlanaLockPro.MaxKeysPerAddressReached.selector);
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         vm.stopPrank();
     }
 
     function test_ExtensionTargetsTheChosenKey() public {
         vm.startPrank(alice);
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE); // tokenId 1
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE); // tokenId 2
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0)); // tokenId 1
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0)); // tokenId 2
         vm.stopPrank();
 
         uint256 firstTokenId = multiKeyLock.tokenOfOwnerByIndex(alice, 0);
@@ -156,7 +156,7 @@ contract AlanaLockProTest is Test {
         uint256 secondExpirationBefore = multiKeyLock.keyExpirationTimestampForId(secondTokenId);
 
         vm.prank(alice);
-        multiKeyLock.purchase{value: PRICE}(alice, firstTokenId, PRICE);
+        multiKeyLock.purchase{value: PRICE}(alice, firstTokenId, PRICE, address(0));
 
         assertEq(
             multiKeyLock.keyExpirationTimestampForId(firstTokenId),
@@ -173,25 +173,25 @@ contract AlanaLockProTest is Test {
 
     function test_ExtensionRevertsIfCallerIsNotTheTokenOwner() public {
         vm.prank(alice);
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = multiKeyLock.tokenOfOwnerByIndex(alice, 0);
 
         vm.prank(bob);
         vm.expectRevert(AlanaLockPro.NotKeyOwner.selector);
-        multiKeyLock.purchase{value: PRICE}(bob, tokenId, PRICE);
+        multiKeyLock.purchase{value: PRICE}(bob, tokenId, PRICE, address(0));
     }
 
     // ---- Transfers respect the recipient's limit ----
 
     function test_TransferRespectsRecipientLimit() public {
         vm.prank(bob);
-        transferableMultiKeyLock.purchase{value: PRICE}(bob, 0, PRICE);
+        transferableMultiKeyLock.purchase{value: PRICE}(bob, 0, PRICE, address(0));
         vm.prank(bob);
-        transferableMultiKeyLock.purchase{value: PRICE}(bob, 0, PRICE);
+        transferableMultiKeyLock.purchase{value: PRICE}(bob, 0, PRICE, address(0));
         assertEq(transferableMultiKeyLock.totalKeys(bob), 2, "bob is now at the cap of 2");
 
         vm.prank(alice);
-        transferableMultiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        transferableMultiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 aliceTokenId = transferableMultiKeyLock.tokenOfOwnerByIndex(alice, 0);
 
         vm.prank(alice);
@@ -201,7 +201,7 @@ contract AlanaLockProTest is Test {
 
     function test_TransferSucceedsWhenRecipientUnderLimit() public {
         vm.prank(alice);
-        transferableMultiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        transferableMultiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = transferableMultiKeyLock.tokenOfOwnerByIndex(alice, 0);
 
         vm.prank(alice);
@@ -220,13 +220,13 @@ contract AlanaLockProTest is Test {
         );
 
         vm.prank(alice);
-        smallCap.purchase{value: PRICE}(alice, 0, PRICE); // 1/2, alice's 1st key
+        smallCap.purchase{value: PRICE}(alice, 0, PRICE, address(0)); // 1/2, alice's 1st key
         vm.prank(alice);
-        smallCap.purchase{value: PRICE}(alice, 0, PRICE); // 2/2, alice's 2nd key (still under her own per-address limit of 3)
+        smallCap.purchase{value: PRICE}(alice, 0, PRICE, address(0)); // 2/2, alice's 2nd key (still under her own per-address limit of 3)
 
         vm.prank(bob);
         vm.expectRevert(AlanaLockPro.LockSoldOut.selector);
-        smallCap.purchase{value: PRICE}(bob, 0, PRICE);
+        smallCap.purchase{value: PRICE}(bob, 0, PRICE, address(0));
 
         assertEq(smallCap.totalSupply(), 2);
     }
@@ -235,8 +235,8 @@ contract AlanaLockProTest is Test {
 
     function test_EnumerateAllKeysOfAnOwnerAfterMintsTransfersAndBurns() public {
         vm.startPrank(alice);
-        transferableMultiKeyLock.purchase{value: PRICE}(alice, 0, PRICE); // tokenId A
-        transferableMultiKeyLock.purchase{value: PRICE}(alice, 0, PRICE); // tokenId B
+        transferableMultiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0)); // tokenId A
+        transferableMultiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0)); // tokenId B
         vm.stopPrank();
 
         assertEq(transferableMultiKeyLock.balanceOf(alice), 2);
@@ -264,7 +264,7 @@ contract AlanaLockProTest is Test {
 
     function test_GetHasValidKeyTrueIfAnyKeyValid() public {
         vm.startPrank(alice);
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 soonExpiring = multiKeyLock.tokenOfOwnerByIndex(alice, 0);
         vm.stopPrank();
 
@@ -272,7 +272,7 @@ contract AlanaLockProTest is Test {
         assertFalse(multiKeyLock.getHasValidKey(alice));
 
         vm.prank(alice);
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE); // fresh second key
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0)); // fresh second key
         assertTrue(multiKeyLock.getHasValidKey(alice));
         assertEq(multiKeyLock.totalKeys(alice), 2, "the expired key is still held, just expired");
 
@@ -283,9 +283,9 @@ contract AlanaLockProTest is Test {
 
     function test_LoweringMaxKeysPerAddressDoesNotRevokeExistingKeys() public {
         vm.startPrank(alice);
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         vm.stopPrank();
         assertEq(multiKeyLock.totalKeys(alice), 3);
 
@@ -298,7 +298,7 @@ contract AlanaLockProTest is Test {
         // But alice can't acquire a fourth key now that she's over the new cap.
         vm.prank(alice);
         vm.expectRevert(AlanaLockPro.MaxKeysPerAddressReached.selector);
-        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE);
+        multiKeyLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
     }
 
     function test_UpdateMaxKeysPerAddressRevertsOnZero() public {
@@ -317,7 +317,7 @@ contract AlanaLockProTest is Test {
     function test_UsdcPurchaseGrantsValidKey() public {
         vm.startPrank(alice);
         usdc.approve(address(usdcLock), USDC_PRICE);
-        usdcLock.purchase(alice, 0, USDC_PRICE);
+        usdcLock.purchase(alice, 0, USDC_PRICE, address(0));
         vm.stopPrank();
 
         assertTrue(usdcLock.getHasValidKey(alice));
@@ -336,7 +336,7 @@ contract AlanaLockProTest is Test {
             _createLock("Tiny", "TINY", PRICE, DURATION, 1, 1, lockManager, false, address(0))
         );
         vm.prank(alice);
-        tinyCap.purchase{value: PRICE}(alice, 0, PRICE);
+        tinyCap.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         assertEq(tinyCap.totalSupply(), 1);
 
         uint256 tokenId = tinyCap.tokenOfOwnerByIndex(alice, 0);
@@ -344,7 +344,7 @@ contract AlanaLockProTest is Test {
         tinyCap.burn(tokenId);
 
         vm.prank(bob);
-        tinyCap.purchase{value: PRICE}(bob, 0, PRICE); // would revert LockSoldOut if the slot didn't free up
+        tinyCap.purchase{value: PRICE}(bob, 0, PRICE, address(0)); // would revert LockSoldOut if the slot didn't free up
         assertEq(tinyCap.totalSupply(), 1);
     }
 
@@ -354,12 +354,12 @@ contract AlanaLockProTest is Test {
 
         vm.prank(alice);
         vm.expectRevert(AlanaLockPro.SalesPaused.selector);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
     }
 
     function test_CannotSetMaxKeysBelowSupply() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
 
         vm.prank(lockManager);
         vm.expectRevert(abi.encodeWithSelector(AlanaLockPro.NewMaxKeysBelowSupply.selector, 0, 1));
@@ -368,7 +368,7 @@ contract AlanaLockProTest is Test {
 
     function test_WithdrawPartialAmountLeavesRemainder() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
 
         address payee = makeAddr("payee");
         vm.prank(lockManager);
@@ -392,7 +392,7 @@ contract AlanaLockProTest is Test {
     function test_UsdcWithdrawSendsTokenBalance() public {
         vm.startPrank(alice);
         usdc.approve(address(usdcLock), USDC_PRICE);
-        usdcLock.purchase(alice, 0, USDC_PRICE);
+        usdcLock.purchase(alice, 0, USDC_PRICE, address(0));
         vm.stopPrank();
 
         address payee = makeAddr("usdcPayee");
@@ -434,7 +434,7 @@ contract AlanaLockProTest is Test {
     function test_PurchaseRevertsOnZeroRecipient() public {
         vm.prank(alice);
         vm.expectRevert(AlanaLockPro.ZeroAddress.selector);
-        lock.purchase{value: PRICE}(address(0), 0, PRICE);
+        lock.purchase{value: PRICE}(address(0), 0, PRICE, address(0));
     }
 
     function test_RevertsOnStalePrice() public {
@@ -443,26 +443,26 @@ contract AlanaLockProTest is Test {
 
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(AlanaLockPro.PriceMismatch.selector, PRICE, 2 ether));
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
     }
 
     function test_RevertsOnValueMismatch_Under() public {
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(AlanaLockPro.InsufficientPayment.selector, PRICE, PRICE - 1));
-        lock.purchase{value: PRICE - 1}(alice, 0, PRICE);
+        lock.purchase{value: PRICE - 1}(alice, 0, PRICE, address(0));
     }
 
     function test_RevertsOnValueMismatch_Over() public {
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(AlanaLockPro.InsufficientPayment.selector, PRICE, PRICE + 1));
-        lock.purchase{value: PRICE + 1}(alice, 0, PRICE);
+        lock.purchase{value: PRICE + 1}(alice, 0, PRICE, address(0));
     }
 
     function test_UsdcPurchaseRevertsIfNativeValueAlsoSent() public {
         vm.startPrank(alice);
         usdc.approve(address(usdcLock), USDC_PRICE);
         vm.expectRevert(AlanaLockPro.UnexpectedNativePayment.selector);
-        usdcLock.purchase{value: 1}(alice, 0, USDC_PRICE);
+        usdcLock.purchase{value: 1}(alice, 0, USDC_PRICE, address(0));
         vm.stopPrank();
     }
 
@@ -471,15 +471,15 @@ contract AlanaLockProTest is Test {
             _createLock("Tiny", "TINY", PRICE, DURATION, 1, 1, lockManager, false, address(0))
         );
         vm.prank(alice);
-        tinyCap.purchase{value: PRICE}(alice, 0, PRICE); // 1/1, at cap
+        tinyCap.purchase{value: PRICE}(alice, 0, PRICE, address(0)); // 1/1, at cap
 
         vm.prank(bob);
         vm.expectRevert(AlanaLockPro.LockSoldOut.selector);
-        tinyCap.purchase{value: PRICE}(bob, 0, PRICE);
+        tinyCap.purchase{value: PRICE}(bob, 0, PRICE, address(0));
 
         // Alice can still extend even though the lock is at capacity.
         vm.prank(alice);
-        tinyCap.purchase{value: PRICE}(alice, 0, PRICE);
+        tinyCap.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         assertEq(tinyCap.totalSupply(), 1);
     }
 
@@ -488,11 +488,11 @@ contract AlanaLockProTest is Test {
             _createLock("Lifetime", "LIFE", PRICE, 0, CAP, 1, lockManager, false, address(0))
         );
         vm.startPrank(alice);
-        lifetimeLock.purchase{value: PRICE}(alice, 0, PRICE);
+        lifetimeLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         assertEq(lifetimeLock.keyExpirationTimestampForId(lifetimeLock.tokenOfOwnerByIndex(alice, 0)), lifetimeLock.LIFETIME());
 
         vm.expectRevert(AlanaLockPro.AlreadyLifetimeMember.selector);
-        lifetimeLock.purchase{value: PRICE}(alice, 0, PRICE);
+        lifetimeLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         vm.stopPrank();
     }
 
@@ -500,7 +500,7 @@ contract AlanaLockProTest is Test {
 
     function test_SoulboundLockRevertsOnTransfer() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE); // `lock` is soulbound (transferable = false)
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0)); // `lock` is soulbound (transferable = false)
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
 
         vm.prank(alice);
@@ -552,7 +552,7 @@ contract AlanaLockProTest is Test {
 
     function test_TokenURIUsesThisLocksOwnBaseURI() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
 
         assertEq(lock.tokenURI(tokenId), string.concat("ipfs://pro/", vm.toString(tokenId)));
@@ -563,7 +563,7 @@ contract AlanaLockProTest is Test {
         lock.setBaseTokenURI("ipfs://new/");
 
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
         assertEq(lock.tokenURI(tokenId), string.concat("ipfs://new/", vm.toString(tokenId)));
     }
@@ -586,7 +586,7 @@ contract AlanaLockProTest is Test {
 
     function test_DurationChangeLeavesExistingKeysUntouched() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
         uint256 expirationBefore = lock.keyExpirationTimestampForId(tokenId);
 
@@ -670,7 +670,7 @@ contract AlanaLockProTest is Test {
 
     function test_ReentrantWithdrawIsBlocked() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
 
         MaliciousWithdrawReentrantPro maliciousManager = new MaliciousWithdrawReentrantPro(lock);
         vm.prank(lockManager);
@@ -687,7 +687,7 @@ contract AlanaLockProTest is Test {
 
     function test_StrangerCannotBurn() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
 
         vm.prank(bob);
@@ -710,12 +710,12 @@ contract AlanaLockProTest is Test {
             if (wasNewHolder && expectedSupply >= CAP) {
                 vm.prank(buyer);
                 vm.expectRevert(AlanaLockPro.LockSoldOut.selector);
-                lock.purchase{value: PRICE}(buyer, 0, PRICE);
+                lock.purchase{value: PRICE}(buyer, 0, PRICE, address(0));
                 continue;
             }
 
             vm.prank(buyer);
-            lock.purchase{value: PRICE}(buyer, 0, PRICE);
+            lock.purchase{value: PRICE}(buyer, 0, PRICE, address(0));
             expectedBalance += PRICE;
             if (wasNewHolder) expectedSupply += 1;
         }
@@ -729,7 +729,7 @@ contract AlanaLockProTest is Test {
 
     function test_DefaultBurnFreesSlotWithoutReducingCap() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
 
         vm.prank(alice);
@@ -744,7 +744,7 @@ contract AlanaLockProTest is Test {
             AlanaLockPro(_createLockWithBurnReducesSupply("Scarce", "SCARCE", PRICE, 10, lockManager));
 
         vm.prank(alice);
-        scarceLock.purchase{value: PRICE}(alice, 0, PRICE);
+        scarceLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = scarceLock.tokenOfOwnerByIndex(alice, 0);
         assertEq(scarceLock.maxKeys(), 10);
 
@@ -756,7 +756,7 @@ contract AlanaLockProTest is Test {
 
         // The edition is now capped at 9 forever, not reopened to a new buyer at slot 10.
         vm.prank(bob);
-        scarceLock.purchase{value: PRICE}(bob, 0, PRICE);
+        scarceLock.purchase{value: PRICE}(bob, 0, PRICE, address(0));
         assertEq(scarceLock.totalSupply(), 1);
         assertEq(scarceLock.maxKeys(), 9);
     }
@@ -771,7 +771,7 @@ contract AlanaLockProTest is Test {
 
     function test_CancelAndRefundProratesByTimeRemaining() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
 
         vm.warp(block.timestamp + DURATION / 2);
@@ -790,7 +790,7 @@ contract AlanaLockProTest is Test {
         lock.setRefundPenaltyBps(1000); // 10%
 
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
 
         uint256 balanceBefore = alice.balance;
@@ -802,7 +802,7 @@ contract AlanaLockProTest is Test {
 
     function test_CancelAndRefundRevertsOnExpiredKey() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
 
         vm.warp(block.timestamp + DURATION + 1);
@@ -829,7 +829,7 @@ contract AlanaLockProTest is Test {
 
     function test_CancelAndRefundRevertsForStranger() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
 
         vm.prank(bob);
@@ -839,7 +839,7 @@ contract AlanaLockProTest is Test {
 
     function test_CancelAndRefundRevertsIfLockBalanceInsufficient() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
 
         vm.prank(lockManager);
@@ -857,7 +857,7 @@ contract AlanaLockProTest is Test {
             AlanaLockPro(_createLock("Lifetime", "LIFE", PRICE, 0, CAP, 1, lockManager, false, address(0)));
 
         vm.prank(alice);
-        lifetimeLock.purchase{value: PRICE}(alice, 0, PRICE);
+        lifetimeLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lifetimeLock.tokenOfOwnerByIndex(alice, 0);
 
         vm.prank(alice);
@@ -873,7 +873,7 @@ contract AlanaLockProTest is Test {
         lifetimeLock.setLifetimeRefundWindowSeconds(1 days);
 
         vm.prank(alice);
-        lifetimeLock.purchase{value: PRICE}(alice, 0, PRICE);
+        lifetimeLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lifetimeLock.tokenOfOwnerByIndex(alice, 0);
 
         vm.warp(block.timestamp + 12 hours);
@@ -894,7 +894,7 @@ contract AlanaLockProTest is Test {
         lifetimeLock.setLifetimeRefundWindowSeconds(1 days);
 
         vm.prank(alice);
-        lifetimeLock.purchase{value: PRICE}(alice, 0, PRICE);
+        lifetimeLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lifetimeLock.tokenOfOwnerByIndex(alice, 0);
 
         vm.warp(block.timestamp + 1 days + 1);
@@ -906,13 +906,13 @@ contract AlanaLockProTest is Test {
 
     function test_ExtendingResetsRefundBasisToLatestPurchaseOnly() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE); // term 1
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0)); // term 1
 
         vm.warp(block.timestamp + DURATION - 1 days);
 
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, tokenId, PRICE); // term 2, extend the same key
+        lock.purchase{value: PRICE}(alice, tokenId, PRICE, address(0)); // term 2, extend the same key
 
         uint256 balanceBefore = alice.balance;
         vm.prank(alice);
@@ -941,7 +941,7 @@ contract AlanaLockProTest is Test {
 
     function test_ExpireAndRefundForLetsManagerRefundArbitraryAmount() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
 
         uint256 balanceBefore = alice.balance;
@@ -954,7 +954,7 @@ contract AlanaLockProTest is Test {
 
     function test_OnlyManagerCanCallExpireAndRefundFor() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
 
         vm.prank(bob);
@@ -967,7 +967,7 @@ contract AlanaLockProTest is Test {
             AlanaLockPro(_createLockWithBurnReducesSupply("Scarce", "SCARCE", PRICE, 10, lockManager));
 
         vm.prank(alice);
-        scarceLock.purchase{value: PRICE}(alice, 0, PRICE);
+        scarceLock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = scarceLock.tokenOfOwnerByIndex(alice, 0);
 
         vm.prank(alice);
@@ -978,7 +978,7 @@ contract AlanaLockProTest is Test {
 
     function test_PreviewRefundMatchesActualRefundForTimeLimitedKey() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 tokenId = lock.tokenOfOwnerByIndex(alice, 0);
 
         vm.warp(block.timestamp + DURATION / 4);
@@ -995,7 +995,7 @@ contract AlanaLockProTest is Test {
 
     function test_PreviewRefundIneligibleCases() public {
         vm.prank(alice);
-        lock.purchase{value: PRICE}(alice, 0, PRICE);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
         uint256 expiredTokenId = lock.tokenOfOwnerByIndex(alice, 0);
         vm.warp(block.timestamp + DURATION + 1);
         (uint256 amount1, bool eligible1) = lock.previewRefund(expiredTokenId);
@@ -1017,7 +1017,7 @@ contract AlanaLockProTest is Test {
         vm.prank(alice);
         usdc.approve(address(usdcLock), USDC_PRICE);
         vm.prank(alice);
-        usdcLock.purchase(alice, 0, USDC_PRICE);
+        usdcLock.purchase(alice, 0, USDC_PRICE, address(0));
         uint256 tokenId = usdcLock.tokenOfOwnerByIndex(alice, 0);
 
         uint256 balanceBefore = usdc.balanceOf(alice);
@@ -1039,5 +1039,149 @@ contract AlanaLockProTest is Test {
 
         assertTrue(attacker.reentered());
         assertTrue(attacker.reentryReverted());
+    }
+
+    // ---- Referral fees ----
+
+    address internal referrer = makeAddr("referrer");
+
+    function test_PurchaseAccruesDefaultReferrerFee() public {
+        vm.prank(lockManager);
+        lock.setDefaultReferrerFeeBps(500); // 5%
+
+        uint256 aliceBalanceBefore = alice.balance;
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, referrer);
+
+        assertEq(aliceBalanceBefore - alice.balance, PRICE, "buyer pays exactly keyPrice, fee is not added on top");
+        assertEq(lock.referrerBalance(referrer), (PRICE * 500) / 10000);
+        assertEq(lock.referrerReserve(), (PRICE * 500) / 10000);
+    }
+
+    function test_ReferrerFeeBpsForResolvesDefaultThenOverride() public {
+        assertEq(lock.referrerFeeBpsFor(referrer), 0);
+
+        vm.prank(lockManager);
+        lock.setDefaultReferrerFeeBps(500);
+        assertEq(lock.referrerFeeBpsFor(referrer), 500);
+
+        vm.prank(lockManager);
+        lock.setReferrerFeeBps(referrer, 2000);
+        assertEq(lock.referrerFeeBpsFor(referrer), 2000);
+
+        assertEq(lock.referrerFeeBpsFor(makeAddr("otherReferrer")), 500);
+    }
+
+    function test_ReferrerOverrideTakesPrecedenceOverDefault() public {
+        vm.startPrank(lockManager);
+        lock.setDefaultReferrerFeeBps(500);
+        lock.setReferrerFeeBps(referrer, 2000);
+        vm.stopPrank();
+
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, referrer);
+
+        assertEq(lock.referrerBalance(referrer), (PRICE * 2000) / 10000);
+    }
+
+    function test_SelfReferralDoesNotAccrueFee() public {
+        vm.prank(lockManager);
+        lock.setDefaultReferrerFeeBps(500);
+
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, alice);
+
+        assertEq(lock.referrerBalance(alice), 0);
+        assertEq(lock.referrerReserve(), 0);
+    }
+
+    function test_NoReferrerMeansNoFee() public {
+        vm.prank(lockManager);
+        lock.setDefaultReferrerFeeBps(500);
+
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, address(0));
+
+        assertEq(lock.referrerReserve(), 0);
+    }
+
+    function test_WithdrawReferrerFeesPaysAndZeroesBalance() public {
+        vm.prank(lockManager);
+        lock.setDefaultReferrerFeeBps(500);
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, referrer);
+
+        uint256 expectedFee = (PRICE * 500) / 10000;
+        uint256 balanceBefore = referrer.balance;
+
+        vm.prank(referrer);
+        lock.withdrawReferrerFees();
+
+        assertEq(referrer.balance - balanceBefore, expectedFee);
+        assertEq(lock.referrerBalance(referrer), 0);
+        assertEq(lock.referrerReserve(), 0);
+    }
+
+    function test_WithdrawReferrerFeesRevertsWhenNothingAccrued() public {
+        vm.prank(referrer);
+        vm.expectRevert(AlanaLockPro.NoReferrerBalance.selector);
+        lock.withdrawReferrerFees();
+    }
+
+    function test_ManagerWithdrawRespectsReferrerReserve() public {
+        vm.prank(lockManager);
+        lock.setDefaultReferrerFeeBps(1000);
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, 0, PRICE, referrer);
+
+        uint256 fee = (PRICE * 1000) / 10000;
+
+        vm.prank(lockManager);
+        lock.withdraw(address(0), payable(lockManager), 0);
+
+        assertEq(address(lock).balance, fee);
+        vm.prank(referrer);
+        lock.withdrawReferrerFees();
+        assertEq(address(lock).balance, 0);
+    }
+
+    function test_OnlyManagerCanSetReferrerFees() public {
+        vm.startPrank(alice);
+        vm.expectRevert(AlanaLockPro.NotLockManager.selector);
+        lock.setDefaultReferrerFeeBps(500);
+
+        vm.expectRevert(AlanaLockPro.NotLockManager.selector);
+        lock.setReferrerFeeBps(referrer, 500);
+        vm.stopPrank();
+    }
+
+    function test_SetDefaultReferrerFeeBpsRevertsAboveMax() public {
+        vm.prank(lockManager);
+        vm.expectRevert(abi.encodeWithSelector(AlanaLockPro.InvalidBps.selector, 10001));
+        lock.setDefaultReferrerFeeBps(10001);
+    }
+
+    function test_SetReferrerFeeBpsRevertsAboveMax() public {
+        vm.prank(lockManager);
+        vm.expectRevert(abi.encodeWithSelector(AlanaLockPro.InvalidBps.selector, 10001));
+        lock.setReferrerFeeBps(referrer, 10001);
+    }
+
+    function test_ReferrerFeePaysOutInErc20WhenLockUsesOne() public {
+        vm.prank(lockManager);
+        usdcLock.setDefaultReferrerFeeBps(500);
+
+        vm.prank(alice);
+        usdc.approve(address(usdcLock), USDC_PRICE);
+        vm.prank(alice);
+        usdcLock.purchase(alice, 0, USDC_PRICE, referrer);
+
+        uint256 expectedFee = (USDC_PRICE * 500) / 10000;
+        assertEq(usdcLock.referrerBalance(referrer), expectedFee);
+
+        uint256 balanceBefore = usdc.balanceOf(referrer);
+        vm.prank(referrer);
+        usdcLock.withdrawReferrerFees();
+        assertEq(usdc.balanceOf(referrer) - balanceBefore, expectedFee);
     }
 }
