@@ -352,3 +352,63 @@ token_id/price_paid are stored as `TEXT` (decimal strings), not `INTEGER` — SQ
 signed integer could in principle hold most realistic values, but storing as text avoids any
 precision assumption and round-trips through JSON/BigInt cleanly on the frontend side
 (`web/src/lib/pagesApi.ts`'s `fetchMintHistory`).
+
+## Refunds/cancellation (brief item 3, built 2026-12-04)
+
+Implements against the lifetime-key refund policy already decided above. Added identically to
+both `AlanaLock` and `AlanaLockPro`:
+
+- `pricePaidForId`/`purchaseTimestampForId`/`durationGrantedForId` (new per-token mappings, set in
+  `purchase()`): track only the **most recent** purchase/extension for a token, not a full ledger
+  of every purchase ever made against it. `grantKeys` deliberately never touches these — a
+  manager-granted (free) key has `pricePaidForId == 0`, so `cancelAndRefund` on it reverts
+  `NothingToRefund`; give it up with `burn()` instead, or a manager can still force a refund via
+  `expireAndRefundFor`.
+- `cancelAndRefund(tokenId)` — self-service, caller must own or be approved for the key.
+  - **Time-limited key:** refund = `pricePaidForId * min(timeRemaining, durationGrantedForId) /
+    durationGrantedForId * (10000 - refundPenaltyBps) / 10000`. The `min(...)` cap is the subtle
+    part: it bounds the prorated amount at what *this* purchase actually bought, so time rolled
+    over from an earlier purchase (buy 30 days, wait 29, buy 30 more — now ~59 days are on the
+    key) or topped up for free via `grantKeys` is never counted as refundable, and a refund can
+    never exceed `pricePaidForId`. The simplification this accepts: a member who extends before
+    cancelling forfeits refund-eligibility on the earlier, already-overwritten tranche — covered
+    by `test_ExtendingResetsRefundBasisToLatestPurchaseOnly` in both test suites.
+  - **Lifetime key:** no "time remaining" to prorate, so it uses the already-decided
+    `lifetimeRefundWindowSeconds` cooling-off window instead (default 0 = self-service refund
+    disabled for lifetime keys on that lock).
+  - Reverts — does not partially pay — if the lock's own balance can't cover the computed amount
+    (`InsufficientLockBalance`), so a manager withdrawing funds can never silently leave a pending
+    refund unpayable; `test_CancelAndRefundRevertsIfLockBalanceInsufficient` confirms the key also
+    stays intact (un-burned) when this happens, not just that the call reverts.
+  - Burns the key via the same `_burnKey` path `burn()` now also calls (refactored out, DRY),
+    so `burnReducesSupply` semantics apply identically to a self-service refund as to a plain burn.
+- `expireAndRefundFor(tokenId, refundAmount)` — manager override, pays whatever amount the manager
+  chooses rather than the self-service formula (a goodwill refund outside the normal window, or
+  for a key that was never purchased).
+- `setRefundPenaltyBps`/`setLifetimeRefundWindowSeconds` — manager-only setters, both default to 0
+  (no penalty; lifetime self-service refund disabled). Not factory/`InitParams` fields — these are
+  post-creation settings like `updateKeyPrice`/`setSalesPaused`, not creation-time choices.
+- `previewRefund(tokenId) view returns (uint256 refundAmount, bool eligible)` — mirrors
+  `cancelAndRefund`'s branching exactly, as booleans instead of reverts, so the frontend can show
+  the exact amount (or why it's 0) before a member commits to a transaction.
+
+**Gas:** `purchase()` gained ~60k gas (3 new non-zero SSTOREs for the refund-tracking fields) —
+measured, not estimated: 215325 gas for a first purchase vs. ~155k before this change.
+`cancelAndRefund` costs ~63k gas (native-ETH, time-prorated path); `expireAndRefundFor` ~65k.
+
+**Slither:** one new finding beyond the two pre-existing accepted patterns (row 12 of
+`SECURITY-FINDINGS.md`) — `incorrect-equality` on `previewRefund`'s `expiration == LIFETIME`
+check, which is a false positive (`LIFETIME` is a fixed sentinel constant, not a computed value;
+the identical comparison already exists unflagged in `purchase()`/`cancelAndRefund()` — see row 14
+of `SECURITY-FINDINGS.md`). Otherwise only `Low`/`Informational` notes on the new code (`timestamp`
+comparisons, a low-level `.call` in `_payOut`), both matching patterns already accepted elsewhere
+in these contracts (every expiration check already relies on `block.timestamp`; `withdraw()`
+already uses the same low-level `.call{value}()` form). Coverage: 97.73%/95.38%/86.30%/100%
+(lines/statements/branches/funcs) on `AlanaLock.sol`, 94.44%/91.35%/77.78%/94.29% on
+`AlanaLockPro.sol` — the only uncovered functions on either contract are the pre-existing,
+already-accepted `supportsInterface`/`_increaseBalance` override boilerplate on Pro.
+
+**Not built as part of this pass:** referrals (item 4), price hooks (item 5), the WETH/verified
+address-table part of item 7, `grantKeys` granter-role/forward-only-rule/`grantKeyExtension`
+(item 8), `contractURI`/royalties (item 9), and the remaining item 10 pieces (recurring renewals,
+per-key key manager, batch purchase) — still tracked as explicit next phases.

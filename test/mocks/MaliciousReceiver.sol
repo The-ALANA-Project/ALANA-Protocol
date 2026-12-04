@@ -92,6 +92,78 @@ contract MaliciousPurchaseReentrantPro is IERC721Receiver {
     receive() external payable {}
 }
 
+/// @dev Attempts to re-enter `purchase` (a different nonReentrant-guarded function, sharing the
+///      same lock) from within the native ETH `receive()` hook that fires during a
+///      `cancelAndRefund` payout — proves the reentrancy guard is shared across functions, not
+///      just within `cancelAndRefund` itself (which the burn-before-payout ordering would make
+///      trivially safe against re-entering *itself* regardless of any guard).
+contract MaliciousRefundReentrant is IERC721Receiver {
+    AlanaLock public immutable lock;
+    bool public reentered;
+    bool public reentryReverted;
+
+    constructor(AlanaLock _lock) {
+        lock = _lock;
+    }
+
+    function buy() external payable {
+        lock.purchase{value: msg.value}(address(this), lock.keyPrice());
+    }
+
+    function cancel(uint256 tokenId) external {
+        lock.cancelAndRefund(tokenId);
+    }
+
+    function onERC721Received(address, address, uint256, bytes calldata) external returns (bytes4) {
+        return IERC721Receiver.onERC721Received.selector;
+    }
+
+    receive() external payable {
+        if (!reentered) {
+            reentered = true;
+            try lock.purchase{value: lock.keyPrice()}(address(this), lock.keyPrice()) {
+                reentryReverted = false;
+            } catch {
+                reentryReverted = true;
+            }
+        }
+    }
+}
+
+/// @dev Pro-contract equivalent of `MaliciousRefundReentrant`.
+contract MaliciousRefundReentrantPro is IERC721Receiver {
+    AlanaLockPro public immutable lock;
+    bool public reentered;
+    bool public reentryReverted;
+
+    constructor(AlanaLockPro _lock) {
+        lock = _lock;
+    }
+
+    function buy() external payable {
+        lock.purchase{value: msg.value}(address(this), 0, lock.keyPrice());
+    }
+
+    function cancel(uint256 tokenId) external {
+        lock.cancelAndRefund(tokenId);
+    }
+
+    function onERC721Received(address, address, uint256, bytes calldata) external returns (bytes4) {
+        return IERC721Receiver.onERC721Received.selector;
+    }
+
+    receive() external payable {
+        if (!reentered) {
+            reentered = true;
+            try lock.purchase{value: lock.keyPrice()}(address(this), 0, lock.keyPrice()) {
+                reentryReverted = false;
+            } catch {
+                reentryReverted = true;
+            }
+        }
+    }
+}
+
 /// @dev Pro-contract equivalent of `MaliciousWithdrawReentrant`.
 contract MaliciousWithdrawReentrantPro {
     AlanaLockPro public immutable lock;

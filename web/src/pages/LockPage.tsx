@@ -151,6 +151,14 @@ export function LockPage() {
     ...base,
     functionName: 'burnReducesSupply',
   })
+  const { data: refundPenaltyBpsRaw, refetch: refetchRefundPenaltyBps } = useReadContract({
+    ...base,
+    functionName: 'refundPenaltyBps',
+  })
+  const { data: lifetimeRefundWindowSecondsRaw, refetch: refetchLifetimeRefundWindowSeconds } = useReadContract({
+    ...base,
+    functionName: 'lifetimeRefundWindowSeconds',
+  })
 
   const accountEnabled = { query: { enabled: Boolean(account) } }
   const { data: hasValidKeyRaw, refetch: refetchHasValidKey } = useReadContract({
@@ -214,12 +222,28 @@ export function LockPage() {
   const managers = (managersRaw as Address[] | undefined) ?? []
   const maxKeysPerAddress = maxKeysPerAddressRaw as bigint | undefined
   const primaryOwner = ownerRaw as Address | undefined
+  const refundPenaltyBps = refundPenaltyBpsRaw as bigint | undefined
+  const lifetimeRefundWindowSeconds = lifetimeRefundWindowSecondsRaw as bigint | undefined
+
+  // Lets the member see the exact amount (or why it's 0) before committing to a cancelAndRefund
+  // transaction, instead of a contract revert being the first feedback.
+  const { data: previewRefundRaw, refetch: refetchPreviewRefund } = useReadContract({
+    ...base,
+    functionName: 'previewRefund',
+    args: [tokenId as bigint],
+    query: { enabled: Boolean(account) && hasValidKey && tokenId !== undefined },
+  })
+  const [previewRefundAmount, previewRefundEligible] = (previewRefundRaw as [bigint, boolean] | undefined) ?? [
+    undefined,
+    undefined,
+  ]
 
   async function refetchKeyData() {
     await Promise.all([
       refetchHasValidKey(),
       refetchTotalSupply(),
       refetchMaxKeys(), // burning can shrink maxKeys when burnReducesSupply is on
+      refetchPreviewRefund(),
       ...(isPro
         ? [refetchTotalKeys(), refetchProTokenId(), refetchProExpiration()]
         : [refetchLiteTokenId(), refetchLiteExpiration()]),
@@ -399,6 +423,11 @@ export function LockPage() {
   const [renameStatus, setRenameStatus] = useState<ManagerStatus>({ kind: 'idle' })
   const [newMaxKeysPerAddress, setNewMaxKeysPerAddress] = useState('')
   const [maxKeysPerAddressStatus, setMaxKeysPerAddressStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [newRefundPenaltyPercent, setNewRefundPenaltyPercent] = useState('')
+  const [refundPenaltyStatus, setRefundPenaltyStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [newLifetimeRefundWindowDays, setNewLifetimeRefundWindowDays] = useState('')
+  const [lifetimeRefundWindowStatus, setLifetimeRefundWindowStatus] = useState<ManagerStatus>({ kind: 'idle' })
+  const [cancelRefundStatus, setCancelRefundStatus] = useState<ManagerStatus>({ kind: 'idle' })
 
   useEffect(() => {
     setPublishDescription(published?.description ?? localMeta?.description ?? '')
@@ -690,6 +719,84 @@ export function LockPage() {
     }
   }
 
+  async function handleUpdateRefundPenalty() {
+    if (!publicClient) return
+    const percent = Number(newRefundPenaltyPercent)
+    if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+      setRefundPenaltyStatus({ kind: 'error', message: 'Enter a percentage between 0 and 100.' })
+      return
+    }
+    try {
+      setRefundPenaltyStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'setRefundPenaltyBps',
+        args: [BigInt(Math.round(percent * 100))],
+        chainId: routeChainId,
+      })
+      setRefundPenaltyStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchRefundPenaltyBps()
+      await refetchPreviewRefund()
+      setNewRefundPenaltyPercent('')
+      setRefundPenaltyStatus({ kind: 'idle' })
+    } catch (err) {
+      setRefundPenaltyStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Failed to update refund penalty.' })
+    }
+  }
+
+  async function handleUpdateLifetimeRefundWindow() {
+    if (!publicClient) return
+    const days = Number(newLifetimeRefundWindowDays)
+    if (!Number.isFinite(days) || days < 0) {
+      setLifetimeRefundWindowStatus({ kind: 'error', message: 'Enter a number of days (0 disables it).' })
+      return
+    }
+    try {
+      setLifetimeRefundWindowStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'setLifetimeRefundWindowSeconds',
+        args: [BigInt(Math.round(days * 86400))],
+        chainId: routeChainId,
+      })
+      setLifetimeRefundWindowStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchLifetimeRefundWindowSeconds()
+      await refetchPreviewRefund()
+      setNewLifetimeRefundWindowDays('')
+      setLifetimeRefundWindowStatus({ kind: 'idle' })
+    } catch (err) {
+      setLifetimeRefundWindowStatus({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Failed to update lifetime refund window.',
+      })
+    }
+  }
+
+  async function handleCancelAndRefund() {
+    if (tokenId === undefined || !publicClient) return
+    try {
+      setCancelRefundStatus({ kind: 'awaiting-signature' })
+      const hash = await writeContractAsync({
+        address: lockAddress,
+        abi: base.abi,
+        functionName: 'cancelAndRefund',
+        args: [tokenId],
+        chainId: routeChainId,
+      })
+      setCancelRefundStatus({ kind: 'pending', hash })
+      await publicClient.waitForTransactionReceipt({ hash })
+      await refetchKeyData()
+      await refetchLockBalance()
+      setCancelRefundStatus({ kind: 'idle' })
+    } catch (err) {
+      setCancelRefundStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Failed to cancel and refund.' })
+    }
+  }
+
   async function handleBurn() {
     if (tokenId === undefined || !publicClient) return
     try {
@@ -880,6 +987,27 @@ export function LockPage() {
                 ? `This ${kind} never expires once purchased.`
                 : `Access lasts ${formatDurationSeconds(expirationDuration)} from the moment of purchase.`}
           </p>
+
+          {isConnected && account && hasValidKey && previewRefundEligible && previewRefundAmount !== undefined && (
+            <>
+              <button
+                type="button"
+                className="alana-link-button"
+                style={{ marginBottom: 0 }}
+                disabled={cancelRefundStatus.kind === 'awaiting-signature' || cancelRefundStatus.kind === 'pending'}
+                onClick={handleCancelAndRefund}
+              >
+                {cancelRefundStatus.kind === 'awaiting-signature'
+                  ? 'Confirm…'
+                  : cancelRefundStatus.kind === 'pending'
+                    ? 'Cancelling…'
+                    : `Cancel & get refund (${isErc20 ? formatUnits(previewRefundAmount, tokenDecimals ?? 6) : formatEther(previewRefundAmount)} ${isErc20 ? (tokenSymbol ?? 'token') : 'ETH'})`}
+              </button>
+              {cancelRefundStatus.kind === 'error' && (
+                <div className="alana-status alana-status-error">{cancelRefundStatus.message}</div>
+              )}
+            </>
+          )}
 
           {isConnected && account && hasValidKey && (
             <>
@@ -1325,6 +1453,86 @@ export function LockPage() {
               </div>
             </>
           )}
+
+          <div className="alana-divider" />
+
+          <p className="alana-eyebrow" style={{ marginBottom: 10 }}>
+            Refund policy
+          </p>
+
+          <div className="alana-field">
+            <label htmlFor="newRefundPenaltyPercent">Refund penalty (%)</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="newRefundPenaltyPercent"
+                type="number"
+                min="0"
+                max="100"
+                step="any"
+                style={{ flex: 1 }}
+                placeholder={refundPenaltyBps !== undefined ? (Number(refundPenaltyBps) / 100).toString() : undefined}
+                value={newRefundPenaltyPercent}
+                onChange={(e) => setNewRefundPenaltyPercent(e.target.value)}
+              />
+              <button
+                type="button"
+                className="alana-button alana-button-secondary"
+                style={{ width: 134, flexShrink: 0 }}
+                disabled={!newRefundPenaltyPercent || refundPenaltyStatus.kind === 'awaiting-signature' || refundPenaltyStatus.kind === 'pending'}
+                onClick={handleUpdateRefundPenalty}
+              >
+                {refundPenaltyStatus.kind === 'awaiting-signature' ? 'Confirm…' : refundPenaltyStatus.kind === 'pending' ? 'Updating…' : 'Update'}
+              </button>
+            </div>
+            <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+              Withheld from any self-service <code>cancelAndRefund</code> — 0 means a full prorated refund.
+            </p>
+            {refundPenaltyStatus.kind === 'error' && <div className="alana-status alana-status-error">{refundPenaltyStatus.message}</div>}
+
+            <div style={{ marginTop: 14 }}>
+              <label htmlFor="newLifetimeRefundWindowDays">Lifetime-key refund window (days)</label>
+              <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                <input
+                  id="newLifetimeRefundWindowDays"
+                  type="number"
+                  min="0"
+                  step="any"
+                  style={{ flex: 1 }}
+                  placeholder={
+                    lifetimeRefundWindowSeconds !== undefined ? (Number(lifetimeRefundWindowSeconds) / 86400).toString() : undefined
+                  }
+                  value={newLifetimeRefundWindowDays}
+                  onChange={(e) => setNewLifetimeRefundWindowDays(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="alana-button alana-button-secondary"
+                  style={{ width: 134, flexShrink: 0 }}
+                  disabled={
+                    !newLifetimeRefundWindowDays ||
+                    lifetimeRefundWindowStatus.kind === 'awaiting-signature' ||
+                    lifetimeRefundWindowStatus.kind === 'pending'
+                  }
+                  onClick={handleUpdateLifetimeRefundWindow}
+                >
+                  {lifetimeRefundWindowStatus.kind === 'awaiting-signature'
+                    ? 'Confirm…'
+                    : lifetimeRefundWindowStatus.kind === 'pending'
+                      ? 'Updating…'
+                      : 'Update'}
+                </button>
+              </div>
+              <p style={{ fontSize: '0.8rem', opacity: 0.6, margin: '4px 0 0' }}>
+                A lifetime {kind === 'product' ? 'product' : 'membership'} never expires, so there's no "time
+                remaining" to prorate a refund by — instead, self-service refund is only available within this
+                many days of purchase. 0 (default) disables it entirely; you can still refund someone manually
+                at your discretion.
+              </p>
+              {lifetimeRefundWindowStatus.kind === 'error' && (
+                <div className="alana-status alana-status-error">{lifetimeRefundWindowStatus.message}</div>
+              )}
+            </div>
+          </div>
 
           <div className="alana-divider" />
 

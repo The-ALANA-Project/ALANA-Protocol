@@ -5,7 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {AlanaFactory} from "../src/AlanaFactory.sol";
 import {AlanaLock} from "../src/AlanaLock.sol";
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
-import {MaliciousPurchaseReentrant, MaliciousWithdrawReentrant} from "./mocks/MaliciousReceiver.sol";
+import {MaliciousPurchaseReentrant, MaliciousWithdrawReentrant, MaliciousRefundReentrant} from "./mocks/MaliciousReceiver.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
 
 contract AlanaLockTest is Test {
@@ -888,5 +888,301 @@ contract AlanaLockTest is Test {
         lock.burn(tokenId);
 
         assertEq(lock.maxKeys(), CAP - 1);
+    }
+
+    // ---- Refunds (cancelAndRefund / expireAndRefundFor) ----
+
+    function test_CancelAndRefundProratesByTimeRemaining() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lock.keyOf(alice);
+
+        vm.warp(block.timestamp + DURATION / 2); // halfway through the 30-day term
+
+        uint256 balanceBefore = alice.balance;
+        vm.prank(alice);
+        lock.cancelAndRefund(tokenId);
+
+        // Half the term remains, 0 penalty by default -> ~half of PRICE back.
+        assertApproxEqAbs(alice.balance - balanceBefore, PRICE / 2, 1e12);
+        assertEq(lock.totalSupply(), 0);
+        assertFalse(lock.getHasValidKey(alice));
+    }
+
+    function test_CancelAndRefundAppliesPenaltyBps() public {
+        vm.prank(lockManager);
+        lock.setRefundPenaltyBps(1000); // 10%
+
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lock.keyOf(alice);
+        // Cancel immediately: ~full term remains, so refund ~= PRICE * 90%.
+
+        uint256 balanceBefore = alice.balance;
+        vm.prank(alice);
+        lock.cancelAndRefund(tokenId);
+
+        assertApproxEqAbs(alice.balance - balanceBefore, (PRICE * 9000) / 10000, 1e12);
+    }
+
+    function test_CancelAndRefundRevertsOnExpiredKey() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lock.keyOf(alice);
+
+        vm.warp(block.timestamp + DURATION + 1);
+
+        vm.prank(alice);
+        vm.expectRevert(AlanaLock.KeyAlreadyExpired.selector);
+        lock.cancelAndRefund(tokenId);
+    }
+
+    function test_CancelAndRefundRevertsOnGrantedFreeKey() public {
+        address[] memory recipients = new address[](1);
+        recipients[0] = alice;
+        uint256[] memory expirations = new uint256[](1);
+        expirations[0] = block.timestamp + DURATION;
+
+        vm.prank(lockManager);
+        lock.grantKeys(recipients, expirations);
+        uint256 tokenId = lock.keyOf(alice);
+
+        vm.prank(alice);
+        vm.expectRevert(AlanaLock.NothingToRefund.selector);
+        lock.cancelAndRefund(tokenId);
+    }
+
+    function test_CancelAndRefundRevertsForStranger() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lock.keyOf(alice);
+
+        vm.prank(bob);
+        vm.expectRevert(AlanaLock.NotOwnerOrApproved.selector);
+        lock.cancelAndRefund(tokenId);
+    }
+
+    function test_CancelAndRefundRevertsIfLockBalanceInsufficient() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lock.keyOf(alice);
+
+        // Manager withdraws everything before alice can claim her refund.
+        vm.prank(lockManager);
+        lock.withdraw(address(0), payable(lockManager), 0);
+
+        vm.prank(alice);
+        vm.expectRevert(); // InsufficientLockBalance(...)
+        lock.cancelAndRefund(tokenId);
+
+        // And the key must still be intact — a reverted refund must not have burned it.
+        assertTrue(lock.getHasValidKey(alice));
+    }
+
+    function test_LifetimeKeyRefundRevertsWhenWindowIsZero() public {
+        vm.prank(alice);
+        lifetimeLock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lifetimeLock.keyOf(alice);
+
+        vm.prank(alice);
+        vm.expectRevert(AlanaLock.RefundWindowClosed.selector);
+        lifetimeLock.cancelAndRefund(tokenId);
+    }
+
+    function test_LifetimeKeyRefundSucceedsWithinWindow() public {
+        vm.prank(lockManager);
+        lifetimeLock.setLifetimeRefundWindowSeconds(1 days);
+
+        vm.prank(alice);
+        lifetimeLock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lifetimeLock.keyOf(alice);
+
+        vm.warp(block.timestamp + 12 hours); // within the 1-day window
+
+        uint256 balanceBefore = alice.balance;
+        vm.prank(alice);
+        lifetimeLock.cancelAndRefund(tokenId);
+
+        assertEq(alice.balance - balanceBefore, PRICE); // 0 penalty by default -> full refund
+        assertFalse(lifetimeLock.getHasValidKey(alice));
+    }
+
+    function test_LifetimeKeyRefundRevertsAfterWindowCloses() public {
+        vm.prank(lockManager);
+        lifetimeLock.setLifetimeRefundWindowSeconds(1 days);
+
+        vm.prank(alice);
+        lifetimeLock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lifetimeLock.keyOf(alice);
+
+        vm.warp(block.timestamp + 1 days + 1);
+
+        vm.prank(alice);
+        vm.expectRevert(AlanaLock.RefundWindowClosed.selector);
+        lifetimeLock.cancelAndRefund(tokenId);
+    }
+
+    function test_ExtendingResetsRefundBasisToLatestPurchaseOnly() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE); // term 1: 30 days for PRICE
+
+        vm.warp(block.timestamp + DURATION - 1 days); // 1 day left on term 1
+
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE); // term 2: +30 days for another PRICE
+        uint256 tokenId = lock.keyOf(alice);
+        // Expiration now ~59 days out, but only the most recent PRICE/30-day purchase should be
+        // refundable — never more than PRICE, regardless of total time left on the key.
+
+        uint256 balanceBefore = alice.balance;
+        vm.prank(alice);
+        lock.cancelAndRefund(tokenId);
+
+        assertLe(alice.balance - balanceBefore, PRICE);
+    }
+
+    function test_OnlyManagerCanSetRefundPenaltyBps() public {
+        vm.prank(alice);
+        vm.expectRevert(AlanaLock.NotLockManager.selector);
+        lock.setRefundPenaltyBps(500);
+    }
+
+    function test_SetRefundPenaltyBpsRevertsAboveMax() public {
+        vm.prank(lockManager);
+        vm.expectRevert(abi.encodeWithSelector(AlanaLock.InvalidBps.selector, 10001));
+        lock.setRefundPenaltyBps(10001);
+    }
+
+    function test_OnlyManagerCanSetLifetimeRefundWindow() public {
+        vm.prank(alice);
+        vm.expectRevert(AlanaLock.NotLockManager.selector);
+        lock.setLifetimeRefundWindowSeconds(1 days);
+    }
+
+    function test_ExpireAndRefundForLetsManagerRefundArbitraryAmount() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lock.keyOf(alice);
+
+        uint256 balanceBefore = alice.balance;
+        vm.prank(lockManager);
+        lock.expireAndRefundFor(tokenId, PRICE / 4); // manager's own discretionary amount
+
+        assertEq(alice.balance - balanceBefore, PRICE / 4);
+        assertFalse(lock.getHasValidKey(alice));
+    }
+
+    function test_ExpireAndRefundForWorksOnGrantedFreeKey() public {
+        address[] memory recipients = new address[](1);
+        recipients[0] = alice;
+        uint256[] memory expirations = new uint256[](1);
+        expirations[0] = block.timestamp + DURATION;
+
+        vm.prank(lockManager);
+        lock.grantKeys(recipients, expirations);
+        uint256 tokenId = lock.keyOf(alice);
+
+        vm.prank(lockManager);
+        lock.expireAndRefundFor(tokenId, 0); // no payout owed, just revokes the key
+
+        assertFalse(lock.getHasValidKey(alice));
+    }
+
+    function test_OnlyManagerCanCallExpireAndRefundFor() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lock.keyOf(alice);
+
+        vm.prank(bob);
+        vm.expectRevert(AlanaLock.NotLockManager.selector);
+        lock.expireAndRefundFor(tokenId, PRICE);
+    }
+
+    function test_CancelAndRefundRespectsBurnReducesSupply() public {
+        AlanaLock scarceLock =
+            AlanaLock(_createLockWithBurnReducesSupply("Scarce", "SCARCE", PRICE, 10, lockManager));
+
+        vm.prank(alice);
+        scarceLock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = scarceLock.keyOf(alice);
+
+        vm.prank(alice);
+        scarceLock.cancelAndRefund(tokenId);
+
+        assertEq(scarceLock.maxKeys(), 9);
+    }
+
+    function test_PreviewRefundMatchesActualRefundForTimeLimitedKey() public {
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 tokenId = lock.keyOf(alice);
+
+        vm.warp(block.timestamp + DURATION / 4);
+
+        (uint256 previewAmount, bool eligible) = lock.previewRefund(tokenId);
+        assertTrue(eligible);
+
+        uint256 balanceBefore = alice.balance;
+        vm.prank(alice);
+        lock.cancelAndRefund(tokenId);
+
+        assertEq(alice.balance - balanceBefore, previewAmount);
+    }
+
+    function test_PreviewRefundIneligibleCases() public {
+        // Expired key.
+        vm.prank(alice);
+        lock.purchase{value: PRICE}(alice, PRICE);
+        uint256 expiredTokenId = lock.keyOf(alice);
+        vm.warp(block.timestamp + DURATION + 1);
+        (uint256 amount1, bool eligible1) = lock.previewRefund(expiredTokenId);
+        assertEq(amount1, 0);
+        assertFalse(eligible1);
+
+        // Granted (free) key.
+        address[] memory recipients = new address[](1);
+        recipients[0] = bob;
+        uint256[] memory expirations = new uint256[](1);
+        expirations[0] = block.timestamp + DURATION;
+        vm.prank(lockManager);
+        lock.grantKeys(recipients, expirations);
+        (uint256 amount2, bool eligible2) = lock.previewRefund(lock.keyOf(bob));
+        assertEq(amount2, 0);
+        assertFalse(eligible2);
+
+        // Lifetime key, window disabled (default).
+        vm.prank(alice);
+        lifetimeLock.purchase{value: PRICE}(alice, PRICE);
+        (uint256 amount3, bool eligible3) = lifetimeLock.previewRefund(lifetimeLock.keyOf(alice));
+        assertEq(amount3, 0);
+        assertFalse(eligible3);
+    }
+
+    function test_CancelAndRefundPaysOutInErc20WhenLockUsesOne() public {
+        vm.prank(alice);
+        usdc.approve(address(usdcLock), USDC_PRICE);
+        vm.prank(alice);
+        usdcLock.purchase(alice, USDC_PRICE);
+        uint256 tokenId = usdcLock.keyOf(alice);
+
+        uint256 balanceBefore = usdc.balanceOf(alice);
+        vm.prank(alice);
+        usdcLock.cancelAndRefund(tokenId);
+
+        assertApproxEqAbs(usdc.balanceOf(alice) - balanceBefore, USDC_PRICE, 1);
+        assertEq(usdc.balanceOf(address(usdcLock)), 0);
+    }
+
+    function test_ReentrantCancelAndRefundCannotReenterPurchase() public {
+        MaliciousRefundReentrant attacker = new MaliciousRefundReentrant(lock);
+        vm.deal(address(attacker), 10 ether);
+
+        attacker.buy{value: PRICE}();
+        uint256 tokenId = lock.keyOf(address(attacker));
+
+        attacker.cancel(tokenId);
+
+        assertTrue(attacker.reentered());
+        assertTrue(attacker.reentryReverted());
     }
 }

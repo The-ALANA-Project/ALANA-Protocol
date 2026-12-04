@@ -7,6 +7,7 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @title AlanaLock
 /// @notice A single membership "lock": an ERC-721 key that is valid until it expires.
@@ -35,6 +36,14 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     // maxKeys by one — right for limited-edition products, where destroying a unit should
     // shrink the edition, not quietly let a new one take its place.
     bool public burnReducesSupply;
+    // Self-service cancelAndRefund withholds this fraction (0-10000 bps) of the computed refund —
+    // 0 (default) means a full refund of the prorated amount.
+    uint256 public refundPenaltyBps;
+    // A lifetime key has no "time remaining" to prorate (see cancelAndRefund), so instead it gets
+    // a flat cooling-off window: self-service refund is only available within this many seconds
+    // of the purchase that made it a lifetime key. 0 (default) disables self-service refund for
+    // lifetime keys entirely — a manager can still use expireAndRefundFor at their discretion.
+    uint256 public lifetimeRefundWindowSeconds;
 
     string private _baseTokenURI;
     uint256 private _nextTokenId;
@@ -43,6 +52,13 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
 
     mapping(address => uint256) public keyOf; // account => tokenId, 0 means no key ever issued
     mapping(uint256 => uint256) public keyExpirationTimestampForId; // tokenId => expiration (LIFETIME = never expires)
+    // The following three track only the *most recent* purchase/extension for a token — enough
+    // to prorate a refund against the term that purchase bought, not a full ledger of every
+    // purchase ever made against this token. See cancelAndRefund for why this is safe even when
+    // time rolled over from an earlier purchase, or a manager topped up time via grantKeys.
+    mapping(uint256 => uint256) public pricePaidForId; // 0 if never purchased (e.g. grantKeys-only)
+    mapping(uint256 => uint256) public purchaseTimestampForId;
+    mapping(uint256 => uint256) public durationGrantedForId; // seconds added by that purchase
 
     event KeyPurchased(address indexed recipient, uint256 indexed tokenId, uint256 pricePaid, uint256 newExpiration);
     event KeyGranted(address indexed recipient, uint256 indexed tokenId, uint256 newExpiration);
@@ -58,6 +74,10 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     event ExpirationDurationUpdated(uint256 oldDuration, uint256 newDuration);
     event NameAndSymbolUpdated(string newName, string newSymbol);
     event BurnReducesSupplyUpdated(bool burnReducesSupply);
+    event KeyRefunded(address indexed owner, uint256 indexed tokenId, uint256 refundAmount);
+    event ManagerRefunded(address indexed owner, uint256 indexed tokenId, uint256 refundAmount);
+    event RefundPenaltyUpdated(uint256 oldBps, uint256 newBps);
+    event LifetimeRefundWindowUpdated(uint256 oldSeconds, uint256 newSeconds);
 
     error NotLockManager();
     error ZeroAddress();
@@ -77,6 +97,11 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     error SalesPaused();
     error NotOwnerOrApproved();
     error NewMaxKeysBelowSupply(uint256 requested, uint256 currentSupply);
+    error NothingToRefund();
+    error RefundWindowClosed();
+    error KeyAlreadyExpired();
+    error InsufficientLockBalance(uint256 required, uint256 available);
+    error InvalidBps(uint256 value);
 
     modifier onlyLockManager() {
         if (!isLockManager[msg.sender]) revert NotLockManager();
@@ -170,6 +195,9 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
         }
 
         keyExpirationTimestampForId[tokenId] = newExpiration;
+        pricePaidForId[tokenId] = keyPrice;
+        purchaseTimestampForId[tokenId] = block.timestamp;
+        durationGrantedForId[tokenId] = expirationDuration;
         emit KeyPurchased(recipient, tokenId, keyPrice, newExpiration);
     }
 
@@ -282,11 +310,115 @@ contract AlanaLock is Initializable, ERC721Upgradeable, ReentrancyGuardTransient
     function burn(uint256 tokenId) external {
         address tokenOwner = _requireOwned(tokenId);
         if (!_isAuthorized(tokenOwner, msg.sender, tokenId)) revert NotOwnerOrApproved();
+        _burnKey(tokenOwner, tokenId);
+    }
 
+    function setRefundPenaltyBps(uint256 bps) external onlyLockManager {
+        if (bps > 10000) revert InvalidBps(bps);
+        emit RefundPenaltyUpdated(refundPenaltyBps, bps);
+        refundPenaltyBps = bps;
+    }
+
+    function setLifetimeRefundWindowSeconds(uint256 newWindowSeconds) external onlyLockManager {
+        emit LifetimeRefundWindowUpdated(lifetimeRefundWindowSeconds, newWindowSeconds);
+        lifetimeRefundWindowSeconds = newWindowSeconds;
+    }
+
+    /// @notice Read-only quote for `cancelAndRefund(tokenId)` — lets the frontend show the exact
+    ///         amount (and whether it's even possible) before a member commits to a transaction,
+    ///         instead of a revert being the first feedback. Mirrors `cancelAndRefund`'s branching
+    ///         exactly, as booleans instead of reverts — keep the two in sync if either changes.
+    function previewRefund(uint256 tokenId) external view returns (uint256 refundAmount, bool eligible) {
+        uint256 pricePaid = pricePaidForId[tokenId];
+        if (pricePaid == 0) return (0, false);
+
+        uint256 expiration = keyExpirationTimestampForId[tokenId];
+        if (expiration == LIFETIME) {
+            if (lifetimeRefundWindowSeconds == 0) return (0, false);
+            uint256 windowEnd = purchaseTimestampForId[tokenId] + lifetimeRefundWindowSeconds;
+            if (block.timestamp > windowEnd) return (0, false);
+            return ((pricePaid * (10000 - refundPenaltyBps)) / 10000, true);
+        }
+
+        if (block.timestamp >= expiration) return (0, false);
+        uint256 timeRemaining = expiration - block.timestamp;
+        uint256 duration = durationGrantedForId[tokenId];
+        if (timeRemaining > duration) timeRemaining = duration;
+        uint256 grossRefund = Math.mulDiv(pricePaid, timeRemaining, duration);
+        return ((grossRefund * (10000 - refundPenaltyBps)) / 10000, true);
+    }
+
+    /// @notice Self-service cancel: burns the caller's key and refunds part of what they paid for
+    ///         its current term, prorated by how much of that term remains (minus
+    ///         `refundPenaltyBps`). A lifetime key has no "time remaining" to prorate, so it uses
+    ///         `lifetimeRefundWindowSeconds` instead — see DESIGN.md for the policy this
+    ///         implements. Reverts rather than partially paying if the lock's own balance can't
+    ///         cover the computed amount, so a manager withdrawing funds can never silently leave
+    ///         a pending refund unpayable.
+    /// @dev "Prorated by how much of that term remains" is capped at `durationGrantedForId` (the
+    ///      most recent purchase's own contribution), not the full time left on the key — so time
+    ///      rolled over from an earlier purchase, or topped up for free via grantKeys, is never
+    ///      counted as refundable. This bounds the refund at `pricePaidForId` and is simpler than
+    ///      tracking a full ledger of every purchase ever made against a token.
+    function cancelAndRefund(uint256 tokenId) external nonReentrant {
+        address tokenOwner = _requireOwned(tokenId);
+        if (!_isAuthorized(tokenOwner, msg.sender, tokenId)) revert NotOwnerOrApproved();
+
+        uint256 pricePaid = pricePaidForId[tokenId];
+        if (pricePaid == 0) revert NothingToRefund();
+
+        uint256 expiration = keyExpirationTimestampForId[tokenId];
+        uint256 refundAmount;
+
+        if (expiration == LIFETIME) {
+            uint256 windowEnd = purchaseTimestampForId[tokenId] + lifetimeRefundWindowSeconds;
+            if (lifetimeRefundWindowSeconds == 0 || block.timestamp > windowEnd) revert RefundWindowClosed();
+            refundAmount = (pricePaid * (10000 - refundPenaltyBps)) / 10000;
+        } else {
+            if (block.timestamp >= expiration) revert KeyAlreadyExpired();
+            uint256 timeRemaining = expiration - block.timestamp;
+            uint256 duration = durationGrantedForId[tokenId];
+            if (timeRemaining > duration) timeRemaining = duration;
+            uint256 grossRefund = Math.mulDiv(pricePaid, timeRemaining, duration);
+            refundAmount = (grossRefund * (10000 - refundPenaltyBps)) / 10000;
+        }
+
+        _burnKey(tokenOwner, tokenId);
+        if (refundAmount > 0) _payOut(payable(tokenOwner), refundAmount);
+        emit KeyRefunded(tokenOwner, tokenId, refundAmount);
+    }
+
+    /// @notice Manager override: cancels `tokenId` and pays `refundAmount` of the manager's
+    ///         choosing — not the self-service formula — e.g. a goodwill refund outside the
+    ///         normal window, or for a key that was never purchased (granted for free).
+    function expireAndRefundFor(uint256 tokenId, uint256 refundAmount) external onlyLockManager nonReentrant {
+        address tokenOwner = _requireOwned(tokenId);
+        _burnKey(tokenOwner, tokenId);
+        if (refundAmount > 0) _payOut(payable(tokenOwner), refundAmount);
+        emit ManagerRefunded(tokenOwner, tokenId, refundAmount);
+    }
+
+    function _payOut(address payable to, uint256 amount) private {
+        if (paymentToken == address(0)) {
+            uint256 balance = address(this).balance;
+            if (amount > balance) revert InsufficientLockBalance(amount, balance);
+            (bool success,) = to.call{value: amount}("");
+            require(success, "refund transfer failed");
+        } else {
+            uint256 balance = IERC20(paymentToken).balanceOf(address(this));
+            if (amount > balance) revert InsufficientLockBalance(amount, balance);
+            IERC20(paymentToken).safeTransfer(to, amount);
+        }
+    }
+
+    function _burnKey(address tokenOwner, uint256 tokenId) private {
         if (keyOf[tokenOwner] == tokenId) {
             keyOf[tokenOwner] = 0;
         }
         delete keyExpirationTimestampForId[tokenId];
+        delete pricePaidForId[tokenId];
+        delete purchaseTimestampForId[tokenId];
+        delete durationGrantedForId[tokenId];
         totalSupply -= 1;
         _burn(tokenId);
         emit KeyBurned(tokenOwner, tokenId);
