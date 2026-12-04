@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useParams } from 'react-router-dom'
 import { formatEther, formatUnits, isAddress, parseEther, parseUnits, zeroAddress, type Address } from 'viem'
 import { useQuery } from '@tanstack/react-query'
@@ -6,6 +6,7 @@ import {
   useAccount,
   useBalance,
   useChainId,
+  useConnect,
   usePublicClient,
   useReadContract,
   useSignMessage,
@@ -21,10 +22,27 @@ import {
   formatExpiration,
   type DurationUnit,
 } from '../lib/contracts'
+import { Accordion } from '../components/Accordion'
 import { Dropdown } from '../components/Dropdown'
 import { getDeployment } from '../lib/deployments'
 import { getLocalLockMeta } from '../lib/localLocks'
 import { buildPublishMessage, fetchPublishedPage, lockPageUrl, publishPage, uploadLockImage } from '../lib/pagesApi'
+
+function formatDurationSeconds(seconds: bigint): string {
+  const s = Number(seconds)
+  const units: [number, string][] = [
+    [86400, 'day'],
+    [3600, 'hour'],
+    [60, 'minute'],
+  ]
+  for (const [unitSeconds, label] of units) {
+    if (s % unitSeconds === 0 && s >= unitSeconds) {
+      const count = s / unitSeconds
+      return `${count} ${label}${count === 1 ? '' : 's'}`
+    }
+  }
+  return `${s} second${s === 1 ? '' : 's'}`
+}
 
 const KIND_COPY = {
   membership: {
@@ -32,7 +50,7 @@ const KIND_COPY = {
     unitPlural: 'members',
     heldStatus: (keyLabel: string, expiry: string) => `You're a member${keyLabel} until ${expiry}`,
     giveUp: 'Give up membership',
-    buyIdle: 'Buy Membership',
+    buyIdle: 'Get Membership',
     extendIdle: 'Extend Membership',
     soldOut: 'This membership is sold out',
     insufficientFunds: 'buy this membership',
@@ -80,6 +98,7 @@ export function LockPage() {
 
   const connectedChainId = useChainId()
   const { address: account, isConnected } = useAccount()
+  const { connectors, connect, isPending: isConnectPending } = useConnect()
   const { switchChain } = useSwitchChain()
   const publicClient = usePublicClient({ chainId: routeChainId })
   const { writeContractAsync } = useWriteContract()
@@ -226,6 +245,76 @@ export function LockPage() {
 
   const isErc20 = Boolean(paymentToken && paymentToken !== zeroAddress)
 
+  // Mint history: read directly from this lock's own event log rather than any off-chain index —
+  // consistent with "the chain is the source of truth" elsewhere in this app. Fine for a
+  // prototype on a local/low-volume chain; a lock with heavy purchase volume on a real network
+  // would want a real indexer instead of a full getLogs scan.
+  const { data: mintHistory, refetch: refetchMintHistory } = useQuery({
+    queryKey: ['mintHistory', routeChainId, lockAddress],
+    queryFn: async () => {
+      if (!publicClient) return []
+      const [purchasedLogs, grantedLogs] = await Promise.all([
+        publicClient.getLogs({
+          address: lockAddress,
+          event: {
+            type: 'event',
+            name: 'KeyPurchased',
+            inputs: [
+              { name: 'recipient', type: 'address', indexed: true },
+              { name: 'tokenId', type: 'uint256', indexed: true },
+              { name: 'pricePaid', type: 'uint256', indexed: false },
+              { name: 'newExpiration', type: 'uint256', indexed: false },
+            ],
+          },
+          fromBlock: 0n,
+          toBlock: 'latest',
+        }),
+        publicClient.getLogs({
+          address: lockAddress,
+          event: {
+            type: 'event',
+            name: 'KeyGranted',
+            inputs: [
+              { name: 'recipient', type: 'address', indexed: true },
+              { name: 'tokenId', type: 'uint256', indexed: true },
+              { name: 'newExpiration', type: 'uint256', indexed: false },
+            ],
+          },
+          fromBlock: 0n,
+          toBlock: 'latest',
+        }),
+      ])
+
+      const entries = [
+        ...purchasedLogs.map((log) => ({
+          granted: false,
+          recipient: log.args.recipient as Address,
+          tokenId: log.args.tokenId as bigint,
+          pricePaid: log.args.pricePaid as bigint,
+          blockNumber: log.blockNumber!,
+          transactionHash: log.transactionHash!,
+          logIndex: log.logIndex!,
+        })),
+        ...grantedLogs.map((log) => ({
+          granted: true,
+          recipient: log.args.recipient as Address,
+          tokenId: log.args.tokenId as bigint,
+          pricePaid: 0n,
+          blockNumber: log.blockNumber!,
+          transactionHash: log.transactionHash!,
+          logIndex: log.logIndex!,
+        })),
+      ]
+
+      const blocks = await Promise.all(entries.map((e) => publicClient.getBlock({ blockNumber: e.blockNumber })))
+
+      return entries
+        .map((e, i) => ({ ...e, timestamp: blocks[i].timestamp }))
+        .sort((a, b) => (b.blockNumber === a.blockNumber ? b.logIndex - a.logIndex : Number(b.blockNumber - a.blockNumber)))
+    },
+    enabled: Boolean(publicClient),
+  })
+
   // ERC-20 (e.g. USDC) path: read token metadata/balance/allowance. Only enabled once we know
   // this lock actually uses a token, to avoid firing reads against the zero address.
   const erc20Base = { address: paymentToken as Address, abi: ERC20_ABI, chainId: routeChainId } as const
@@ -322,6 +411,7 @@ export function LockPage() {
       await Promise.all([
         refetchKeyData(),
         refetchLockBalance(),
+        refetchMintHistory(),
         ...(isErc20 ? [refetchTokenBalance(), refetchAllowance()] : []),
       ])
       setStatus({ kind: 'success' })
@@ -346,6 +436,8 @@ export function LockPage() {
   const [publishDescription, setPublishDescription] = useState('')
   const [publishImageUrl, setPublishImageUrl] = useState('')
   const [publishKind, setPublishKind] = useState<'membership' | 'product'>('membership')
+  const publishKindLabel = publishKind === 'product' ? 'product' : 'membership'
+  const publishKindLabelCapitalized = publishKind === 'product' ? 'Product' : 'Membership'
   const [uploadStatus, setUploadStatus] = useState<UploadStatus>({ kind: 'idle' })
   const [publishStatus, setPublishStatus] = useState<PublishStatus>({ kind: 'idle' })
   const [newManagerAddress, setNewManagerAddress] = useState('')
@@ -680,112 +772,219 @@ export function LockPage() {
     }
   }
 
+  function handleBuyButtonClick() {
+    if (!isConnected) {
+      if (connectors[0]) connect({ connector: connectors[0] })
+      return
+    }
+    if (needsApproval) {
+      handleApprove()
+    } else {
+      handleBuy()
+    }
+  }
+
+  // On mobile the claim grid collapses to a single column (image, then description/price/button
+  // stacked below it), so the card's side notches should sit in the gap between those two
+  // blocks rather than at a fixed 50% — which, depending on description length, could land level
+  // with the image instead. Measured directly off the actual layout (image height varies with
+  // viewport width via its 1:1 aspect-ratio) rather than guessed as a percentage.
+  const ticketCardRef = useRef<HTMLDivElement>(null)
+  const claimImageWrapperRef = useRef<HTMLDivElement>(null)
+  const [mobileNotchY, setMobileNotchY] = useState<number | null>(null)
+
+  useEffect(() => {
+    const cardEl = ticketCardRef.current
+    const imageEl = claimImageWrapperRef.current
+    if (!cardEl || !imageEl) return
+
+    function recompute() {
+      if (!cardEl || !imageEl) return
+      const cardTop = cardEl.getBoundingClientRect().top
+      const imageBottom = imageEl.getBoundingClientRect().bottom
+      setMobileNotchY(imageBottom - cardTop + 28) // +28 = half the claim-grid's mobile 56px row-gap
+    }
+
+    recompute()
+    const observer = new ResizeObserver(recompute)
+    observer.observe(imageEl)
+    return () => observer.disconnect()
+  }, [displayImage])
+
   return (
     <div className="alana-shell alana-shell-wide">
-      {displayImage && <img className="alana-lock-image" src={displayImage} alt="" />}
-
       <p className="alana-eyebrow">{copy.eyebrow}</p>
-      <h2 style={{ marginBottom: 6 }}>{title}</h2>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-        <span style={{ fontSize: '0.75rem', opacity: 0.55 }}>Lock address:</span>
-        <span style={{ fontFamily: 'var(--alana-font-mono)', fontSize: '0.75rem', opacity: 0.55 }}>
-          {lockAddress}
-        </span>
-        <button
-          type="button"
-          className="alana-link-button"
-          style={{ marginBottom: 0, fontSize: '0.75rem' }}
-          onClick={() => navigator.clipboard.writeText(lockAddress)}
+      <h1 className="alana-claim-title">{title}</h1>
+
+      <div className="alana-ticket-shadow">
+        <div
+          className="alana-ticket-card"
+          ref={ticketCardRef}
+          style={mobileNotchY !== null ? ({ '--mobile-notch-y': `${mobileNotchY}px` } as CSSProperties) : undefined}
         >
-          Copy
-        </button>
-      </div>
-      {displayDescription && <p style={{ opacity: 0.75, marginTop: 0 }}>{displayDescription}</p>}
-      {!displayDescription && (
-        <p style={{ opacity: 0.5, fontSize: '0.85rem' }}>
-          This lock has no public page yet{isManager ? ' — publish one below.' : '.'}
-        </p>
-      )}
+          <div className="alana-claim-grid">
+          <div ref={claimImageWrapperRef}>
+            {displayImage ? (
+              <img className="alana-claim-image" src={displayImage} alt="" />
+            ) : (
+              <div className="alana-claim-image alana-lock-image-placeholder">No image yet</div>
+            )}
+          </div>
 
-      <div className="alana-card" style={{ marginTop: 20 }}>
-        <div className="alana-price-row">
-          <span className="alana-price">{priceLabel}</span>
-          <span className="alana-eyebrow">
-            {expirationDuration === 0n ? 'Lifetime' : expirationDuration !== undefined ? copy.eyebrow : ''}
-          </span>
-        </div>
-        <p style={{ fontSize: '0.85rem', opacity: 0.7, marginTop: 0 }}>
-          {totalSupply !== undefined && maxKeys !== undefined ? `${totalSupply} / ${maxKeys} ${copy.unitPlural}` : ''}
-          {transferable !== undefined ? ` · ${transferable ? 'transferable' : 'soulbound'}` : ''}
-        </p>
+        <div>
+          {displayDescription && <p className="alana-claim-description">{displayDescription}</p>}
+          {!displayDescription && (
+            <p className="alana-claim-description" style={{ opacity: 0.5, fontSize: '0.85rem' }}>
+              This lock has no public page yet{isManager ? ' — publish one below.' : '.'}
+            </p>
+          )}
 
-        {account && hasValidKey && (
-          <div className="alana-status alana-status-success" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-            <span>
+          <p className="alana-claim-price">{priceLabel}</p>
+          <p className="alana-claim-meta">
+            {totalSupply !== undefined && maxKeys !== undefined ? `${totalSupply} / ${maxKeys} ${copy.unitPlural}` : ''}
+            {expirationDuration === 0n ? ' · Lifetime' : ''}
+          </p>
+
+          {isConnected && account && hasValidKey && (
+            <div className="alana-status alana-status-success">
               {copy.heldStatus(
                 tokenId ? ` (key #${tokenId.toString()})` : '',
                 expirationTimestamp !== undefined ? formatExpiration(expirationTimestamp) : '…',
               )}
-            </span>
+            </div>
+          )}
+
+          {salesPaused && (
+            <div className="alana-status alana-status-info">New purchases are currently paused by the lock manager.</div>
+          )}
+
+          {isConnected && wrongNetwork && (
+            <div className="alana-status alana-status-info" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Wrong network — {copy.wrongNetwork} is on chain {routeChainId}.</span>
+              <button className="alana-button alana-button-secondary" style={{ width: 'auto' }} onClick={() => switchChain({ chainId: routeChainId })}>
+                Switch
+              </button>
+            </div>
+          )}
+
+          {isConnected && !wrongNetwork && insufficientFunds && (
+            <div className="alana-status alana-status-error">
+              Insufficient {isErc20 ? (tokenSymbol ?? 'token') : 'ETH'} balance to {copy.insufficientFunds}.
+            </div>
+          )}
+
+          {isConnected && !wrongNetwork && soldOut && (
+            <div className="alana-status alana-status-error">{copy.soldOut}.</div>
+          )}
+
+          <button
+            className="alana-button"
+            style={{ marginTop: 16 }}
+            disabled={
+              (isConnected && (wrongNetwork || insufficientFunds || soldOut || salesPaused)) ||
+              isBusy ||
+              isConnectPending ||
+              (isConnected && keyPrice === undefined)
+            }
+            onClick={handleBuyButtonClick}
+          >
+            {!isConnected
+              ? isConnectPending
+                ? 'Connecting…'
+                : 'Connect Wallet'
+              : status.kind === 'awaiting-signature'
+                ? 'Confirm in wallet…'
+                : status.kind === 'pending'
+                  ? status.action === 'approve'
+                    ? 'Approving…'
+                    : 'Confirming…'
+                  : needsApproval
+                    ? `Approve ${tokenSymbol ?? 'token'}`
+                    : hasValidKey
+                      ? copy.extendIdle
+                      : copy.buyIdle}
+          </button>
+
+          {status.kind === 'error' && <div className="alana-status alana-status-error">{status.message}</div>}
+          {status.kind === 'success' && <div className="alana-status alana-status-success">Purchase confirmed.</div>}
+          </div>
+          </div>
+        </div>
+      </div>
+
+      <div style={{ marginTop: 28 }}>
+        <Accordion title="Details">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+            <span style={{ opacity: 0.7 }}>Lock address:</span>
+            <span style={{ fontFamily: 'var(--alana-font-mono)', fontSize: '0.8rem' }}>{lockAddress}</span>
             <button
               type="button"
               className="alana-link-button"
-              style={{ marginBottom: 0, flexShrink: 0 }}
-              disabled={burnStatus.kind === 'awaiting-signature' || burnStatus.kind === 'pending'}
-              onClick={handleBurn}
+              style={{ marginBottom: 0, fontSize: '0.8rem' }}
+              onClick={() => navigator.clipboard.writeText(lockAddress)}
             >
-              {burnStatus.kind === 'awaiting-signature' ? 'Confirm…' : burnStatus.kind === 'pending' ? 'Burning…' : copy.giveUp}
+              Copy
             </button>
           </div>
-        )}
-        {burnStatus.kind === 'error' && <div className="alana-status alana-status-error">{burnStatus.message}</div>}
 
-        {salesPaused && (
-          <div className="alana-status alana-status-info">New purchases are currently paused by the lock manager.</div>
-        )}
+          <p style={{ margin: '0 0 10px' }}>
+            {transferable === undefined
+              ? ''
+              : transferable
+                ? 'Keys are transferable.'
+                : 'Keys are soulbound — they cannot be transferred once purchased.'}
+          </p>
 
-        {!isConnected && <div className="alana-status alana-status-info">Connect a wallet to continue.</div>}
+          <p style={{ margin: '0 0 10px' }}>
+            {expirationDuration === undefined
+              ? ''
+              : expirationDuration === 0n
+                ? `This ${kind} never expires once purchased.`
+                : `Access lasts ${formatDurationSeconds(expirationDuration)} from the moment of purchase.`}
+          </p>
 
-        {wrongNetwork && (
-          <div className="alana-status alana-status-info" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span>Wrong network — {copy.wrongNetwork} is on chain {routeChainId}.</span>
-            <button className="alana-button alana-button-secondary" style={{ width: 'auto' }} onClick={() => switchChain({ chainId: routeChainId })}>
-              Switch
-            </button>
-          </div>
-        )}
+          {isConnected && account && hasValidKey && (
+            <>
+              <button
+                type="button"
+                className="alana-link-button"
+                style={{ marginBottom: 0 }}
+                disabled={burnStatus.kind === 'awaiting-signature' || burnStatus.kind === 'pending'}
+                onClick={handleBurn}
+              >
+                {burnStatus.kind === 'awaiting-signature' ? 'Confirm…' : burnStatus.kind === 'pending' ? 'Burning…' : copy.giveUp}
+              </button>
+              {burnStatus.kind === 'error' && <div className="alana-status alana-status-error">{burnStatus.message}</div>}
+            </>
+          )}
 
-        {isConnected && !wrongNetwork && insufficientFunds && (
-          <div className="alana-status alana-status-error">
-            Insufficient {isErc20 ? (tokenSymbol ?? 'token') : 'ETH'} balance to {copy.insufficientFunds}.
-          </div>
-        )}
-
-        {isConnected && !wrongNetwork && soldOut && (
-          <div className="alana-status alana-status-error">{copy.soldOut}.</div>
-        )}
-
-        <button
-          className="alana-button"
-          style={{ marginTop: 16 }}
-          disabled={!isConnected || wrongNetwork || insufficientFunds || soldOut || salesPaused || isBusy || keyPrice === undefined}
-          onClick={needsApproval ? handleApprove : handleBuy}
-        >
-          {status.kind === 'awaiting-signature'
-            ? 'Confirm in wallet…'
-            : status.kind === 'pending'
-              ? status.action === 'approve'
-                ? 'Approving…'
-                : 'Confirming…'
-              : needsApproval
-                ? `Approve ${tokenSymbol ?? 'token'}`
-                : hasValidKey
-                  ? copy.extendIdle
-                  : copy.buyIdle}
-        </button>
-
-        {status.kind === 'error' && <div className="alana-status alana-status-error">{status.message}</div>}
-        {status.kind === 'success' && <div className="alana-status alana-status-success">Purchase confirmed.</div>}
+          <p className="alana-section-label" style={{ marginTop: 24 }}>
+            Mint history
+          </p>
+          {!mintHistory || mintHistory.length === 0 ? (
+            <p style={{ opacity: 0.6, margin: 0 }}>No keys minted yet.</p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {mintHistory.map((entry) => (
+                <div
+                  key={`${entry.transactionHash}-${entry.logIndex}`}
+                  style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', fontSize: '0.85rem' }}
+                >
+                  <span style={{ fontFamily: 'var(--alana-font-mono)' }}>{entry.recipient}</span>
+                  <span style={{ opacity: 0.7 }}>key #{entry.tokenId.toString()}</span>
+                  <span style={{ opacity: 0.7 }}>
+                    {entry.granted
+                      ? 'Granted'
+                      : isErc20
+                        ? `${formatUnits(entry.pricePaid, tokenDecimals ?? 6)} ${tokenSymbol ?? 'token'}`
+                        : `${formatEther(entry.pricePaid)} ETH`}
+                  </span>
+                  <span style={{ opacity: 0.5 }}>{new Date(Number(entry.timestamp) * 1000).toLocaleDateString()}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </Accordion>
       </div>
 
       {isManager && (
@@ -812,10 +1011,23 @@ export function LockPage() {
 
           <div className="alana-form-grid" style={{ marginBottom: 20 }}>
             <div className="alana-form-col">
-              {publishImageUrl && <img className="alana-lock-image" src={publishImageUrl} alt="" style={{ marginBottom: 14 }} />}
+              {(publishImageUrl || localMeta?.imageDataUrl) && (
+                <img
+                  className="alana-lock-image"
+                  src={publishImageUrl || localMeta?.imageDataUrl || undefined}
+                  alt=""
+                  style={{ width: 160, marginBottom: 8 }}
+                />
+              )}
+              {!publishImageUrl && localMeta?.imageDataUrl && (
+                <p style={{ fontSize: '0.8rem', opacity: 0.6, marginTop: 0, marginBottom: 14 }}>
+                  This image was only uploaded to this browser when the lock was created — upload
+                  it again below to make it public.
+                </p>
+              )}
 
               <div className="alana-field">
-                <label htmlFor="uploadFile">Upload a cover image (stored via Pinata/IPFS)</label>
+                <label htmlFor="uploadFile">Upload a {publishKindLabel} image (stored via Pinata/IPFS)</label>
                 <input
                   id="uploadFile"
                   type="file"
@@ -833,8 +1045,8 @@ export function LockPage() {
 
               <div className="alana-field">
                 <label htmlFor="publishImageUrl">
-                  Cover image URL (pre-filled from the image you set when creating this lock, if any
-                  — upload above to replace it)
+                  {publishKindLabelCapitalized} image URL (pre-filled from the image you set when
+                  creating this lock, if any — upload above to replace it)
                 </label>
                 <input
                   id="publishImageUrl"

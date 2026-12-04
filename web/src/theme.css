@@ -90,6 +90,79 @@ h3 {
   padding: 28px;
 }
 
+/* ---- Ticket card: the claim page's main image+info area. Geometry (corner radius, notch
+   width/straight-length/cap-radius) matches Card.svg 1:1, scaled so the notch cap radius lands
+   on --alana-radius: a straight-sided slot (not a smooth taper) capped with a semicircle, cut
+   from the card at top-center and bottom-center. No border, per the reference (its SVG has no
+   stroke) — the card reads purely via its white fill against the page's --alana-paper
+   background (matching .alana-card's existing white-on-paper contrast) plus its drop shadow. */
+/* mask clips away anything painted outside the masked element's own border-box, including a
+   box-shadow's blur (and even filter: drop-shadow, since filter runs before mask in the
+   rendering order and gets clipped same as box-shadow would). So the shadow lives on this
+   unmasked wrapper instead, behind the actual cut card. box-shadow itself won't work here even
+   on an unmasked wrapper: by spec it never paints underneath its own box (confirmed by
+   measuring — a fully transparent box-shadow'd box still showed flat page color through the
+   notch, zero shadow contribution). A real die-cut card sitting above a shadowed surface should
+   show that shadow through the hole, so this uses an actual blurred shape instead, which paints
+   everywhere including under the card — a filter: blur()'d, offset, tinted rectangle. */
+.alana-ticket-shadow {
+  position: relative;
+}
+
+.alana-ticket-shadow::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateY(14px);
+  border-radius: var(--alana-radius);
+  background: rgba(38, 36, 36, 0.3);
+  filter: blur(14px);
+  z-index: -1;
+}
+
+.alana-ticket-card {
+  /* Notch shape (straight-sided slot, semicircular cap) baked as tiny SVGs at the exact
+     --alana-radius: 8px scale derived from Card.svg (24-unit corner radius -> 8px, 48-unit
+     notch width -> 16px, 76-unit straight wall -> 25px). Base card is listed first, then each
+     notch hole is subtracted from it in turn via mask-composite: subtract. */
+  position: relative;
+  background: #fff;
+  border-radius: var(--alana-radius);
+  padding: 40px;
+  mask:
+    linear-gradient(black, black),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='33' viewBox='0 0 16 33'%3E%3Cpath d='M0 0H16V25A8 8 0 0 1 0 25Z' fill='black'/%3E%3C/svg%3E")
+      50% 0 / 16px 33px no-repeat,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='33' viewBox='0 0 16 33'%3E%3Cpath d='M0 33H16V8A8 8 0 0 0 0 8Z' fill='black'/%3E%3C/svg%3E")
+      50% 100% / 16px 33px no-repeat;
+  mask-composite: subtract, add, add;
+  /* mask-image defaults to luminance for url() sources; the notch SVGs are solid black
+     (luminance ~0), which luminance mode reads as "fully hidden" everywhere, silently
+     no-opping the subtract. Alpha mode makes their opaque fill count as "present" instead. */
+  mask-mode: alpha, alpha, alpha;
+}
+
+/* Below 900px, .alana-claim-grid drops to a single column (image, then info, stacked), so a
+   top/bottom notch pair no longer separates anything — it just sits above the image and below
+   the button. Rotate the notches 90° to the left/right edges instead, matching the same role
+   they play on desktop between the two columns. --mobile-notch-y is set inline by LockPage.tsx,
+   measured off the actual rendered image height (it varies with viewport width via the image's
+   1:1 aspect-ratio), so the notch lands in the gap right after the image, not at a fixed 50%
+   that could land level with the image instead depending on description length. The 50%
+   fallback only matters before that first measurement effect has run. */
+@media (max-width: 899px) {
+  .alana-ticket-card {
+    mask:
+      linear-gradient(black, black),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='33' height='16' viewBox='0 0 33 16'%3E%3Cpath d='M0 0V16H25A8 8 0 0 0 25 0Z' fill='black'/%3E%3C/svg%3E")
+        0 var(--mobile-notch-y, 50%) / 33px 16px no-repeat,
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='33' height='16' viewBox='0 0 33 16'%3E%3Cpath d='M33 0V16H8A8 8 0 0 1 8 0Z' fill='black'/%3E%3C/svg%3E")
+        100% var(--mobile-notch-y, 50%) / 33px 16px no-repeat;
+    mask-composite: subtract, add, add;
+    mask-mode: alpha, alpha, alpha;
+  }
+}
+
 .alana-field {
   display: flex;
   flex-direction: column;
@@ -785,4 +858,101 @@ h3 {
   background: var(--alana-accent);
   border-radius: var(--alana-radius);
   padding: 24px 28px;
+}
+
+/* ---- Claim page (lock buy page): minimalistic two-column layout, no bordered card ---- */
+
+.alana-claim-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 32px;
+  align-items: start;
+}
+
+@media (min-width: 900px) {
+  .alana-claim-grid {
+    grid-template-columns: 1fr 1fr;
+    /* Wider than the mobile gap on purpose: pushes the image toward the card's left edge and
+       the info column toward the right, so the center notches aren't crowded by content. */
+    column-gap: 72px;
+  }
+}
+
+@media (max-width: 899px) {
+  .alana-claim-grid {
+    /* Wider than the base 32px: gives the side notches (which sit in this gap, see
+       --mobile-notch-y above) clearance from both the image above and the description below. */
+    row-gap: 56px;
+  }
+}
+
+.alana-claim-image {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: var(--alana-radius);
+  background: var(--alana-muted);
+}
+
+.alana-claim-title {
+  margin: 4px 0 20px;
+}
+
+.alana-claim-price {
+  font-size: 2.25rem;
+  font-weight: 700;
+  margin: 0 0 4px;
+  line-height: 1.1;
+}
+
+.alana-claim-meta {
+  font-size: 0.85rem;
+  opacity: 0.65;
+  margin: 0 0 24px;
+}
+
+.alana-claim-description {
+  margin: 0 0 24px;
+  opacity: 0.85;
+  line-height: 1.6;
+}
+
+/* ---- Accordion (secondary details, collapsed by default — matches reference layouts) ---- */
+
+.alana-accordion {
+  border-top: 1px solid var(--alana-muted);
+}
+
+.alana-accordion:last-child {
+  border-bottom: 1px solid var(--alana-muted);
+}
+
+.alana-accordion-trigger {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-family: var(--alana-font-sans);
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--alana-ink);
+  text-align: left;
+}
+
+.alana-accordion-icon {
+  font-family: var(--alana-font-mono);
+  font-size: 1.1rem;
+  flex-shrink: 0;
+}
+
+.alana-accordion-content {
+  padding: 0 0 18px;
+  font-size: 0.9rem;
+  opacity: 0.85;
+  line-height: 1.6;
 }
